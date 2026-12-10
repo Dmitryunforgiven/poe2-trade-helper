@@ -69,6 +69,80 @@ function initializePause() {
 
 initializePause();
 
+function initializeTravelKey() {
+  const bind = document.querySelector("#bind-travel-key");
+  const clear = document.querySelector("#clear-travel-key");
+  const status = document.querySelector("#travel-key-status");
+  let binding = null;
+  let recording = false;
+  let saving = false;
+  let pendingRelease = "";
+
+  function render() {
+    bind.textContent = recording ? "Press a key…" : binding ? "Change key" : "Set key";
+    clear.disabled = saving || !binding;
+    status.textContent = recording ? "Waiting for a single key" : binding?.label ?? "Enter only";
+  }
+
+  async function save(next) {
+    recording = false;
+    saving = true;
+    render();
+    try {
+      await chrome.storage.local.set({ travelKey: next });
+      binding = next;
+    } catch {
+      status.textContent = "Could not save the key.";
+      return;
+    } finally {
+      saving = false;
+      clear.disabled = !binding;
+    }
+    render();
+  }
+
+  bind.addEventListener("click", () => {
+    if (saving) return;
+    recording = true;
+    render();
+  });
+  bind.addEventListener("blur", () => {
+    if (!recording) return;
+    recording = false;
+    render();
+  });
+  bind.addEventListener("keydown", async (event) => {
+    if (!recording) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    const next = travelKeyFromEvent(event);
+    if (next) {
+      pendingRelease = event.code;
+      await save(next);
+    }
+  });
+  bind.addEventListener("keyup", (event) => {
+    if (!pendingRelease || event.code !== pendingRelease) return;
+    pendingRelease = "";
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  clear.addEventListener("click", () => save(null));
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes.travelKey) return;
+    binding = normalizeTravelKey(changes.travelKey.newValue);
+    render();
+  });
+  chrome.storage.local.get({ travelKey: null }).then(({ travelKey }) => {
+    binding = normalizeTravelKey(travelKey);
+    bind.disabled = false;
+    render();
+  }).catch(() => { status.textContent = "Could not load the key."; });
+}
+
+initializeTravelKey();
+
 async function send(type, data) {
   const result = await chrome.tabs.sendMessage(tabId, { type, ...data });
   if (!result || result.error) throw new Error("The trade tab did not accept the setting.");
@@ -82,7 +156,7 @@ function showStatus(state) {
   tabStatus.textContent = !state.enabled ? "Disabled on this tab."
     : !state.live ? "Enabled on this tab. Waiting for Live Search."
       : state.autoClick ? "Auto-click runs when the browser window and this tab are active."
-        : "Manual mode. Review the listing, then press Enter on the focused button.";
+        : "Manual mode. Review the listing and confirm on the focused button.";
 }
 
 function updateToggles() {

@@ -13,3 +13,21 @@ function validDelayRange({ minDelay, maxDelay }) {
 function pickDelay({ minDelay, maxDelay }) {
   return minDelay + Math.floor(Math.random() * (maxDelay - minDelay + 1));
 }
+
+function normalizeTravelKey(binding) {
+  if (typeof binding?.code !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(binding.code)
+      || /^(?:(?:Alt|Control|Meta|Shift)(?:Left|Right)|Unidentified)$/.test(binding.code)
+      || typeof binding.label !== "string" || !binding.label.trim()) return null;
+  return { code: binding.code, label: binding.label.trim().slice(0, 24) };
+}
+
+function hasTravelKeyModifiers(event) {
+  return event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing;
+}
+
+function travelKeyFromEvent(event) {
+  if (hasTravelKeyModifiers(event) || ["AltGraph", "Dead", "Process", "Unidentified"].includes(event.key)) return null;
+  const key = event.key === " " ? "Space" : event.key?.length === 1 ? event.key.toUpperCase() : event.key;
+  const label = event.code?.startsWith("Numpad") ? `Num ${key}` : key;
+  return normalizeTravelKey({ code: event.code, label });
+}

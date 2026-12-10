@@ -638,7 +638,7 @@ internal sealed class ListingFeed : Form
         }
         TrackHover(position, refreshPreview: true);
         status.Text = snapshots.Values.Any(snapshot => snapshot.Tabs.Any(tab => tab.Enabled))
-            ? "Travel to Hideout opens the listing. Press Enter in the browser."
+            ? "Travel to Hideout opens the listing. Confirm in the browser."
             : connected ? "Enable the extension on a trade tab to show it here." : "Waiting for the browser…";
         grid.Invalidate();
     }

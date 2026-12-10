@@ -379,6 +379,43 @@ async function test() {
   assert.equal(unfocusedBrowser.button.clicks, 0);
   windowFocused = true;
   await configure(true);
+  const keyed = listing("single-key-travel");
+  rows.unshift(keyed);
+  observe();
+  const keyEvent = (overrides = {}, type = "keydown") => {
+    let consumed = false;
+    events.get(type)({
+      key: "g", code: "KeyG", isTrusted: true, target: document.activeElement,
+      preventDefault() { consumed = true; }, stopImmediatePropagation() {}, ...overrides,
+    });
+    return consumed;
+  };
+  keyed.button.focus();
+  assert.equal(keyEvent(), false);
+  onStorage({ travelKey: { newValue: { code: "KeyG", label: "G" } } }, "local");
+  assert.equal(keyEvent({ ctrlKey: true }), false);
+  assert.equal(keyEvent({ key: "Enter", code: "Enter" }), false);
+  assert.equal(keyed.button.clicks, 0);
+  focused = false;
+  assert.equal(keyEvent(), false);
+  focused = true;
+  document.activeElement = { closest: () => null };
+  assert.equal(keyEvent(), false);
+  keyed.button.focus();
+  assert.equal(keyEvent(), true);
+  assert.equal(keyed.button.clicks, 1);
+  assert.equal(notices.at(-1).type, "hold-listing");
+  assert.equal(keyEvent({ repeat: true }), true);
+  assert.equal(keyed.button.clicks, 1);
+  assert.equal(keyEvent({}, "keyup"), true);
+  keyed.button.textContent = "Teleport anyway?";
+  observe();
+  assert.equal(keyEvent(), true);
+  assert.equal(keyed.button.clicks, 2);
+  assert.equal(notices.at(-1).type, "release-listing");
+  assert.equal(keyEvent({}, "keyup"), true);
+  onStorage({ travelKey: { newValue: null } }, "local");
+  assert.equal(keyEvent(), false);
   const demanded = listing("manual-in-demand");
   rows.unshift(demanded);
   observe();
@@ -535,13 +572,14 @@ async function checkReconnectLiveTabs() {
 async function checkPopupWithoutCommands() {
   const popup = fs.readFileSync(path.join(extension, "popup.js"), "utf8");
   const elements = new Map();
+  const storedPrefs = {};
   const requests = [];
   let config = { enabled: false, autoClick: false, live: false };
   const chrome = {
     get commands() { throw new Error("The popup must not query commands"); },
     runtime: {},
     storage: {
-      local: { async get(defaults) { return defaults; }, async set() {} },
+      local: { async get(defaults) { return { ...defaults, ...storedPrefs }; }, async set(values) { Object.assign(storedPrefs, values); } },
       session: { async get() { return {}; } },
       onChanged: { addListener() {} },
     },
@@ -575,6 +613,19 @@ async function checkPopupWithoutCommands() {
   vm.runInContext(scripts[0], popupContext);
   vm.runInContext(popup, popupContext);
   await new Promise(setImmediate);
+  const bind = elements.get("#bind-travel-key");
+  const clearKey = elements.get("#clear-travel-key");
+  bind.click();
+  const record = (key, code, ctrlKey = false) => bind.keydown({
+    key, code, ctrlKey, preventDefault() {}, stopPropagation() {},
+  });
+  await record("Control", "ControlLeft", true);
+  assert.equal(storedPrefs.travelKey, undefined);
+  await record("F8", "F8");
+  assert.equal(storedPrefs.travelKey.code, "F8");
+  assert.equal(elements.get("#travel-key-status").textContent, "F8");
+  await clearKey.click();
+  assert.equal(storedPrefs.travelKey, null);
   assert.equal(typeof elements.get("#overlay-test").click, "function");
   const toggle = elements.get("#toggle");
   const enable = elements.get("#enable-tab");

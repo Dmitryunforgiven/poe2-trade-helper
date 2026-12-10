@@ -24,6 +24,8 @@
   let pauseUntil = 0;
   let shownListing = null;
   let confirmation = null;
+  let travelKey = null;
+  let travelKeyDown = "";
   let manualFocusUntil = 0;
   let pendingFocus = null;
   let delays = delayDefaults;
@@ -146,11 +148,7 @@
     }
   }
 
-  document.addEventListener("click", (event) => {
-    if (!enabled || !livePath.test(location.pathname) || !event.isTrusted || !isForeground()) return;
-    const button = event.target.closest?.("button.direct-btn");
-    const row = button?.closest(rowSelector);
-    if (!row) return;
+  function trackManualTravel(row, button) {
     if (button === getDemandButton(row) && confirmation?.id === row.dataset.id) {
       endConfirmation();
     } else if (button === getTravelButton(row)) {
@@ -159,13 +157,39 @@
       confirmation = { id: row.dataset.id, path: location.pathname, original: button, until };
       notify({ type: "hold-listing", id: row.dataset.id, until });
     }
+  }
+
+  document.addEventListener("click", (event) => {
+    if (!enabled || !livePath.test(location.pathname) || !event.isTrusted || !isForeground()) return;
+    const button = event.target.closest?.("button.direct-btn");
+    const row = button?.closest(rowSelector);
+    if (row) trackManualTravel(row, button);
   }, true);
 
   document.addEventListener("keydown", (event) => {
-    if (!enabled || !livePath.test(location.pathname) || event.key !== "Enter" || !event.repeat) return;
-    const button = event.target.closest?.("button.direct-btn");
+    if (!event.repeat && event.code === travelKeyDown) travelKeyDown = "";
+    if (!enabled || !livePath.test(location.pathname)) return;
+    const enter = event.key === "Enter";
+    if (enter ? !event.repeat
+      : !travelKey || !event.isTrusted || event.code !== travelKey.code || hasTravelKeyModifiers(event) || !isForeground()) return;
+    const target = enter ? event.target : document.activeElement;
+    const button = target?.closest?.("button.direct-btn");
     const row = button?.closest(rowSelector);
-    if (row && (button === getTravelButton(row) || button === getDemandButton(row))) event.preventDefault();
+    if (!row || (button !== getTravelButton(row) && button !== getDemandButton(row))) return;
+    event.preventDefault();
+    if (enter) return;
+    event.stopImmediatePropagation();
+    if (event.repeat) return;
+    travelKeyDown = event.code;
+    trackManualTravel(row, button);
+    button.click();
+  }, true);
+
+  document.addEventListener("keyup", (event) => {
+    if (!event.isTrusted || !travelKeyDown || event.code !== travelKeyDown) return;
+    travelKeyDown = "";
+    event.preventDefault();
+    event.stopImmediatePropagation();
   }, true);
 
   function trackRecentListings() {
@@ -537,9 +561,10 @@
 
   const ready = Promise.all([
     chrome.runtime.sendMessage({ type: "get-tab-config" }).catch(() => null),
-    chrome.storage.local.get({ pauseUntil: 0, delays: delayDefaults }),
+    chrome.storage.local.get({ pauseUntil: 0, delays: delayDefaults, travelKey: null }),
   ]).then(([config, stored]) => {
     applyPause(stored.pauseUntil);
+    travelKey = normalizeTravelKey(stored.travelKey);
     if (validDelayRange(stored.delays)) delays = stored.delays;
     applyConfig(config);
   }).catch(() => {});
@@ -558,7 +583,7 @@
   });
   window.addEventListener("pageshow", () => { trackRecentListings(); checkPath(); });
   window.addEventListener("focus", () => { focusAfterActivation(); updateConfirmation(); scan(); });
-  window.addEventListener("blur", scan);
+  window.addEventListener("blur", () => { travelKeyDown = ""; scan(); });
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.origin !== location.origin) return;
     if (event.data?.type === "poe2-overlay-cells") trackRecentListings();
@@ -625,6 +650,7 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     if (changes.pauseUntil) applyPause(changes.pauseUntil.newValue ?? 0);
+    if (changes.travelKey) travelKey = normalizeTravelKey(changes.travelKey.newValue);
     if (!changes.delays) return;
     const next = changes.delays.newValue ?? delayDefaults;
     if (!validDelayRange(next)) return;

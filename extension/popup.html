@@ -57,7 +57,15 @@
       <p id="save-status" role="status"></p>
     </form>
   </details>
-  <p id="focus-shortcut" class="hint">Assign a key to Focus Travel to Hideout in the browser’s extension shortcuts.</p>
+  <section class="travel-key" aria-labelledby="travel-key-title">
+    <h2 id="travel-key-title">Travel key</h2>
+    <p class="hint">Use one key while the trade button is focused. Enter also works.</p>
+    <div class="travel-key-buttons">
+      <button id="bind-travel-key" type="button" disabled>Set key</button>
+      <button id="clear-travel-key" type="button" disabled>Clear</button>
+      <output id="travel-key-status" role="status"></output>
+    </div>
+  </section>
   <button id="reconnect-tabs" type="button">Reconnect trade tabs</button>
   <p id="reconnect-status" role="status" hidden></p>
   <button id="overlay-test" type="button">Check overlay connection</button>
