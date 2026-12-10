@@ -1,0 +1,649 @@
+(() => {
+  if (globalThis.poeTravelContentReady) return;
+  globalThis.poeTravelContentReady = true;
+  const livePath = /^\/trade2\/search\/poe2\/[^/]+\/[^/]+\/live\/?$/;
+  const rowSelector = ".resultset .row[data-id]:not(.exchange)";
+  const seen = new Set();
+  const attempted = new Set();
+  const pending = new Map();
+  const known = new Set();
+  const candidates = new Map();
+  const actionLossGrace = 600;
+  const confirmationGrace = 2000;
+  let feedCleanup = null;
+  let trackedPath = null;
+  let active = null;
+  let armedPath = null;
+  let enabled = false;
+  let autoClick = false;
+  let feedName = "";
+  let feedSignature = "";
+  let feedLabels = [];
+  let decodedPath = null;
+  let wasForeground = false;
+  let pauseUntil = 0;
+  let shownListing = null;
+  let confirmation = null;
+  let manualFocusUntil = 0;
+  let pendingFocus = null;
+  let delays = delayDefaults;
+
+  const observer = new MutationObserver(() => {
+    updateConfirmation();
+    trackRecentListings();
+    scan();
+  });
+
+  function getRows() {
+    return document.querySelectorAll(rowSelector);
+  }
+
+  function getTravelButton(row, visible = true) {
+    return findAction(row, (label) => label === "travel to hideout", visible);
+  }
+
+  function getDemandButton(row, visible = true) {
+    return findAction(row, (label) => /teleport anyway|\bin demand\b/.test(label), visible);
+  }
+
+  function isUnavailable(row) {
+    return Array.from(row.querySelectorAll("button.direct-btn")).some((button) =>
+      /no longer available|unavailable|expired|item sold/i.test(
+        [button.textContent, button.title].filter(Boolean).join(" ")
+      )
+    );
+  }
+
+  function findAction(row, accepts, visible) {
+    const buttons = row.querySelectorAll("button.direct-btn");
+    return Array.from(buttons).find((button) => {
+      const label = button.textContent.replace(/\s+/g, " ").trim().toLowerCase();
+      return accepts(label)
+        && !button.matches(":disabled, [aria-disabled='true']")
+        && (!visible || button.getClientRects().length > 0);
+    });
+  }
+
+  function notify(message) {
+    try { chrome.runtime?.sendMessage(message).catch(() => {}); }
+    catch { /* The extension may have been reloaded while this tab stayed open. */ }
+  }
+
+  function listingDetails(id, row) {
+    const saved = typeof poeTradeListingDetails !== "undefined" && poeTradeListingDetails.get(id);
+    const header = !saved?.name && row.querySelector?.(".item-popup__header, .itemName, .item-name");
+    const name = saved?.name || (header?.innerText || header?.textContent || "").replace(/\s+/g, " ").trim();
+    if (!name) return null;
+    const cost = !saved?.price && row.querySelector?.(".price, [data-field='price']");
+    const costText = cost?.innerText || cost?.textContent || "";
+    const price = saved?.price || costText.split(/\bfee\s*:/i)[0].replace(/^\s*asking price\s*:?\s*/i, "")
+      .replace(/\s+/g, " ").trim();
+    const fee = saved?.fee || (typeof tradeFee === "function" ? tradeFee(
+      (row.innerText || row.textContent || "").match(/\bfee\s*:\s*(\d+(?:[ ,.'’\u00a0\u202f]\d{3})*)/i)?.[1]) : "");
+    const baseCard = saved?.card ?? (typeof tradeCard === "function" ? tradeCard({
+      icon: row.querySelector?.("img[src*='/image/'], img[src*='/gen/']")?.src,
+      lines: (row.querySelector?.(".item-popup")?.innerText ?? "").split(/\n+/).map((text) => ({ kind: "property", text })),
+    }) : undefined);
+    const card = typeof tradeCardWithRenderedTiers === "function" ? tradeCardWithRenderedTiers(baseCard, row) : baseCard;
+    return { name: name.slice(0, 160), price: price.slice(0, 60), fee, card,
+      stats: saved ? matchingTradeMods(saved.mods, feedLabels, card) : undefined };
+  }
+
+  function seedFeed() {
+    if (!enabled || !livePath.test(location.pathname) || Date.now() < pauseUntil) return;
+    const foundAt = Date.now();
+    const listings = [];
+    for (const row of Array.from(getRows()).slice(0, 12)) {
+      const id = row.dataset.id;
+      if (candidates.has(id) || !getTravelButton(row)) continue;
+      const details = listingDetails(id, row);
+      if (!details) continue;
+      known.add(id);
+      candidates.set(id, { foundAt, row, announced: true, switchReported: true, seeded: true, hadAction: true,
+        details: JSON.stringify({ ...details, state: "visible" }) });
+      listings.push({ id, foundAt, state: "visible", ...details });
+    }
+    if (listings.length) notify({ type: "feed-listed", listings });
+  }
+
+  function currentConfirmation() {
+    if (confirmation && (confirmation.path !== location.pathname || confirmation.until <= Date.now())) {
+      endConfirmation();
+    }
+    return confirmation;
+  }
+
+  function endConfirmation() {
+    if (!confirmation) return;
+    confirmation.button?.removeAttribute("data-poe2-demand-focus");
+    notify({ type: "release-listing", id: confirmation.id });
+    confirmation = null;
+  }
+
+  function updateConfirmation() {
+    const waiting = currentConfirmation();
+    if (!waiting) return;
+    const row = Array.from(getRows()).find((item) => item.dataset.id === waiting.id);
+    if (!row || isUnavailable(row)) {
+      waiting.button?.blur();
+      notify({ type: "feed-status", id: waiting.id, state: "gone" });
+      endConfirmation();
+      return;
+    }
+    const button = getDemandButton(row);
+    if (!button) return;
+    const focused = document.activeElement;
+    if (isForeground() && waiting.focusedButton !== button && (!focused || focused === document.body
+        || focused === waiting.original || focused === waiting.button || row.contains(focused))) {
+      button.setAttribute("data-poe2-demand-focus", "");
+      button.focus({ preventScroll: true });
+      if (document.activeElement === button) waiting.focusedButton = button;
+    }
+    if (waiting.button !== button) {
+      waiting.button?.removeAttribute("data-poe2-demand-focus");
+      waiting.button = button;
+      notify({ type: "feed-status", id: waiting.id, state: "demand" });
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    if (!enabled || !livePath.test(location.pathname) || !event.isTrusted || !isForeground()) return;
+    const button = event.target.closest?.("button.direct-btn");
+    const row = button?.closest(rowSelector);
+    if (!row) return;
+    if (button === getDemandButton(row) && confirmation?.id === row.dataset.id) {
+      endConfirmation();
+    } else if (button === getTravelButton(row)) {
+      endConfirmation();
+      const until = Date.now() + 20000;
+      confirmation = { id: row.dataset.id, path: location.pathname, original: button, until };
+      notify({ type: "hold-listing", id: row.dataset.id, until });
+    }
+  }, true);
+
+  document.addEventListener("keydown", (event) => {
+    if (!enabled || !livePath.test(location.pathname) || event.key !== "Enter" || !event.repeat) return;
+    const button = event.target.closest?.("button.direct-btn");
+    const row = button?.closest(rowSelector);
+    if (row && (button === getTravelButton(row) || button === getDemandButton(row))) event.preventDefault();
+  }, true);
+
+  function trackRecentListings() {
+    if (feedCleanup !== null) clearTimeout(feedCleanup);
+    feedCleanup = null;
+    const path = location.pathname;
+    const live = livePath.test(path);
+    publishFeedTab();
+    if (trackedPath !== path) {
+      trackedPath = path;
+      shownListing = null;
+      pendingFocus = null;
+      manualFocusUntil = 0;
+      endConfirmation();
+      const gone = Array.from(candidates, ([id, entry]) => entry.announced ? id : null).filter(Boolean);
+      if (gone.length) notify({ type: "feed-gone", ids: gone });
+      known.clear();
+      candidates.clear();
+      attempted.clear();
+      if (enabled && live) {
+        for (const row of getRows()) known.add(row.dataset.id);
+      }
+      return;
+    }
+    if (!enabled || !live) return;
+
+    const rows = new Map(Array.from(getRows(), (row) => [row.dataset.id, row]));
+    const now = Date.now();
+    const paused = now < pauseUntil;
+    if (paused) {
+      for (const id of rows.keys()) known.add(id);
+    }
+    let checkAgain = Infinity;
+    let newest = null;
+    const gone = [];
+    const feed = [];
+    for (const [id, candidate] of candidates) {
+      if (!rows.has(id) || now - candidate.foundAt > 60000) {
+        if (candidate.announced && !candidate.gone) gone.push(id);
+        candidates.delete(id);
+      }
+    }
+    for (const [id, row] of rows) {
+      if (!known.has(id)) {
+        candidates.set(id, { foundAt: now, row });
+      }
+      const candidate = candidates.get(id);
+      known.add(id);
+      if (candidate) {
+        candidate.row = row;
+        if (candidate.gone) continue;
+        const demand = getDemandButton(row, false);
+        const travel = getTravelButton(row, false);
+        const actionable = demand || travel;
+        let removalAt = Infinity;
+        if (actionable) {
+          candidate.hadAction = true;
+          candidate.missingSince = undefined;
+        } else if (candidate.hadAction) {
+          candidate.missingSince ??= now;
+          const waiting = currentConfirmation();
+          const grace = waiting?.id === id && !waiting.button ? confirmationGrace : actionLossGrace;
+          removalAt = candidate.missingSince + grace;
+        }
+        if (isUnavailable(row) || removalAt <= now) {
+          candidate.gone = true;
+          if (candidate.announced) gone.push(id);
+          continue;
+        }
+        checkAgain = Math.min(checkAgain, removalAt);
+        if (paused && !candidate.announced) continue;
+        if (!paused && actionable && !candidate.switchReported && (getDemandButton(row) || getTravelButton(row))) {
+          candidate.switchReported = true;
+          if (!newest || candidate.foundAt > newest.foundAt) newest = { id, foundAt: candidate.foundAt };
+        }
+        const detail = listingDetails(id, row);
+        if (!detail) continue;
+        const state = demand ? "demand" : actionable ? candidate.seeded ? "visible" : "ready" : "loading";
+        const signature = JSON.stringify({ ...detail, state });
+        if (candidate.details === signature) continue;
+        candidate.announced = true;
+        candidate.details = signature;
+        feed.push({ id, foundAt: candidate.foundAt, state, seeded: candidate.seeded, ...detail });
+      }
+    }
+    if (newest) notify({ type: "new-listing", ...newest });
+    if (feed.length) notify({ type: "feed-listed", listings: feed });
+    if (gone.length) notify({ type: "feed-gone", ids: gone });
+    if (Number.isFinite(checkAgain) && checkAgain > now) {
+      feedCleanup = setTimeout(trackRecentListings, checkAgain - now);
+    }
+  }
+
+  function publishFeedTab(resend = false) {
+    const search = currentSearch();
+    const id = search.split("/").at(-1);
+    const onTrade = /^\/trade2\/search\/poe2\/[^/]+(?:\/[^/]+)?$/.test(search);
+    if (onTrade && decodedPath !== search && typeof decodeTradeQuery === "function") {
+      decodedPath = search;
+      decodeTradeQuery(id).then(() => {
+        publishFeedTab();
+        refreshFeedDetails();
+      });
+    }
+    const details = typeof describeTradeQuery === "function"
+      ? describeTradeQuery(id) : { title: "", filters: "", labels: [] };
+    feedLabels = details.labels;
+    const state = {
+      type: "feed-tab", available: onTrade, enabled: enabled && onTrade, autoClick,
+      live: livePath.test(location.pathname), search, feedName, canLive: availableSearchAction() !== null,
+      title: feedName || details.title, filters: [feedName && details.title, details.filters].filter(Boolean).join(" · "),
+    };
+    const signature = JSON.stringify(state);
+    if (!resend && signature === feedSignature) return;
+    feedSignature = signature;
+    notify(state);
+  }
+
+  function refreshFeedDetails(force = false) {
+    if (!enabled || !livePath.test(location.pathname)) return;
+    const listings = [];
+    for (const [id, entry] of candidates) {
+      if (!entry.announced || entry.gone || !entry.row.isConnected) continue;
+      const details = listingDetails(id, entry.row);
+      if (!details) continue;
+      const state = getDemandButton(entry.row) ? "demand"
+        : getTravelButton(entry.row) ? entry.seeded ? "visible" : "ready" : "loading";
+      const signature = JSON.stringify({ ...details, state });
+      if (!force && entry.details === signature) continue;
+      entry.details = signature;
+      listings.push({ id, foundAt: entry.foundAt, state, seeded: entry.seeded, ...details });
+    }
+    if (listings.length) notify({ type: "feed-listed", listings });
+  }
+
+  function getCandidateRow(message, manual = false) {
+    if (!enabled || (!manual && (Date.now() < pauseUntil || message.foundAt < pauseUntil))
+        || !livePath.test(location.pathname) || trackedPath !== location.pathname
+        || Date.now() - message.foundAt > 60000) return null;
+    const candidate = candidates.get(message.id);
+    if (!candidate || candidate.gone || candidate.foundAt !== message.foundAt) return null;
+    const row = candidate.row;
+    return row.isConnected && row.matches(rowSelector) && row.dataset.id === message.id ? row : null;
+  }
+
+  function focusTravelButton(row) {
+    if (!isForeground() || !row) return false;
+    const button = getDemandButton(row) || getTravelButton(row);
+    if (!button) return false;
+    button.focus({ preventScroll: true });
+    return document.activeElement === button;
+  }
+
+  function focusAfterActivation() {
+    if (!pendingFocus || !isForeground()) return;
+    const request = pendingFocus;
+    pendingFocus = null;
+    if (request.manual ? Date.now() < manualFocusUntil : !autoClick && !isEditing()) {
+      focusTravelButton(getCandidateRow(request, request.manual));
+    }
+  }
+
+  function isEditing() {
+    return document.activeElement?.closest(
+      "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']"
+    );
+  }
+
+  function stop() {
+    armedPath = null;
+    wasForeground = false;
+    seen.clear();
+    clearPending();
+  }
+
+  function clearPending() {
+    cancelActive();
+    pending.clear();
+  }
+
+  function applyPause(until) {
+    if (pauseUntil === until) return;
+    pauseUntil = until;
+    clearPending();
+    for (const row of getRows()) {
+      known.add(row.dataset.id);
+      if (armedPath) seen.add(row.dataset.id);
+    }
+  }
+
+  function cancelActive() {
+    if (active) clearTimeout(active.timer);
+    active = null;
+  }
+
+  function isForeground() {
+    return document.visibilityState === "visible" && document.hasFocus();
+  }
+
+  function checkPath() {
+    const path = location.pathname;
+    if (!enabled || !autoClick || !livePath.test(path)) {
+      if (armedPath) stop();
+      return false;
+    }
+    if (armedPath !== path) {
+      stop();
+      armedPath = path;
+      wasForeground = isForeground();
+      for (const row of getRows()) seen.add(row.dataset.id);
+    }
+    return true;
+  }
+
+  function applyConfig(config) {
+    feedName = config?.feedName ?? "";
+    const nextEnabled = config?.enabled === true;
+    const nextAuto = nextEnabled && config.autoClick === true;
+    autoClick = nextAuto;
+    if (enabled !== nextEnabled) {
+      enabled = nextEnabled;
+      trackedPath = null;
+      trackRecentListings();
+    }
+    publishFeedTab();
+    checkPath();
+  }
+
+  function scheduleClick(id, delay) {
+    const job = { id, timer: null };
+    active = job;
+    job.timer = setTimeout(() => clickListing(job), delay);
+  }
+
+  async function clickListing(job) {
+    if (active !== job) return;
+    job.timer = null;
+    let remaining;
+    try {
+      remaining = await navigator.locks.request("poe2-live-travel-click", async () => {
+        const { lastAutoClickAt, delays: savedDelays, pauseUntil: savedPause } = await chrome.storage.local.get({
+          lastAutoClickAt: null,
+          delays: delayDefaults,
+          pauseUntil: 0,
+        });
+        applyPause(savedPause);
+        if (!checkPath() || active !== job) return;
+        if (Date.now() < pauseUntil || Date.now() < manualFocusUntil || currentConfirmation() || !isForeground()) {
+          scan();
+          return;
+        }
+
+        const row = pending.get(job.id);
+        if (!row?.isConnected || !row.matches(rowSelector) || row.dataset.id !== job.id) {
+          pending.delete(job.id);
+          return;
+        }
+
+        const cooldown = validCooldown(savedDelays?.cooldownSeconds)
+          ? savedDelays.cooldownSeconds : delayDefaults.cooldownSeconds;
+        if (cooldown > 0 && lastAutoClickAt !== null) {
+          const wait = cooldown * 1000 - (Date.now() - lastAutoClickAt);
+          if (wait > 0) return wait;
+        }
+
+        const allowed = await chrome.runtime.sendMessage({ type: "can-auto-click" });
+        if (!checkPath() || active !== job || !isForeground()
+            || Date.now() < pauseUntil || Date.now() < manualFocusUntil || currentConfirmation()) return;
+        const currentRow = pending.get(job.id);
+        if (!currentRow?.isConnected || !currentRow.matches(rowSelector) || currentRow.dataset.id !== job.id) {
+          pending.delete(job.id);
+          return;
+        }
+        const button = getTravelButton(currentRow);
+        if (!button) return;
+        pending.delete(job.id);
+        seen.add(job.id);
+        if (!allowed) return;
+        attempted.add(job.id);
+        button.click();
+        await chrome.storage.local.set({ lastAutoClickAt: Date.now() });
+      });
+    } catch (error) {
+      console.warn("PoE2 Live Travel: could not coordinate auto-click.", error);
+      if (active === job) {
+        pending.delete(job.id);
+        seen.add(job.id);
+      }
+    }
+
+    if (active !== job) return;
+    if (remaining > 0) {
+      scheduleClick(job.id, remaining);
+      return;
+    }
+    active = null;
+    scan();
+  }
+
+  function scan() {
+    if (!checkPath()) return;
+
+    const foreground = isForeground();
+    if (Date.now() < pauseUntil || Date.now() < manualFocusUntil || currentConfirmation()
+        || !foreground || !wasForeground) {
+      clearPending();
+      for (const row of getRows()) seen.add(row.dataset.id);
+      wasForeground = foreground;
+      return;
+    }
+
+    const rows = new Map();
+    for (const row of getRows()) {
+      if (!seen.has(row.dataset.id)) rows.set(row.dataset.id, row);
+    }
+
+    for (const id of pending.keys()) {
+      if (!rows.has(id)) pending.delete(id);
+    }
+
+    for (const [id, row] of rows) {
+      pending.set(id, row);
+    }
+
+    if (active && active.timer !== null && !pending.has(active.id)) cancelActive();
+    if (active) return;
+    for (const [id, row] of pending) {
+      if (getTravelButton(row)) {
+        scheduleClick(id, pickDelay(delays));
+        break;
+      }
+    }
+  }
+
+  function status() {
+    return { enabled, autoClick, feedName, live: livePath.test(location.pathname) };
+  }
+
+  function currentSearch() {
+    return location.pathname.replace(/\/live\/?$/, "").replace(/\/$/, "");
+  }
+
+  function availableSearchAction() {
+    const live = livePath.test(location.pathname);
+    const expected = live ? "deactivate live search" : "activate live search";
+    return Array.from(document.querySelectorAll("button, a, [role='button']")).find((button) =>
+      [button.getAttribute?.("aria-label"), button.title, button.innerText, button.textContent].some((text) =>
+        text?.replace(/\s+/g, " ").toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") === expected)
+      && !button.matches(":disabled, [aria-disabled='true']")) ?? null;
+  }
+
+  async function setLiveSearch(search, enable) {
+    if (currentSearch() !== search) return false;
+    if (status().live === enable) return true;
+    const control = availableSearchAction();
+    if (!control) return false;
+    control.click();
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (currentSearch() !== search) return false;
+      if (status().live === enable) {
+        trackRecentListings();
+        checkPath();
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 75));
+    }
+    return false;
+  }
+
+  const ready = Promise.all([
+    chrome.runtime.sendMessage({ type: "get-tab-config" }).catch(() => null),
+    chrome.storage.local.get({ pauseUntil: 0, delays: delayDefaults }),
+  ]).then(([config, stored]) => {
+    applyPause(stored.pauseUntil);
+    if (validDelayRange(stored.delays)) delays = stored.delays;
+    applyConfig(config);
+  }).catch(() => {});
+
+  window.addEventListener("popstate", () => {
+    trackRecentListings();
+    checkPath();
+  });
+  window.addEventListener("pagehide", () => {
+    if (feedCleanup !== null) clearTimeout(feedCleanup);
+    feedCleanup = null;
+    endConfirmation();
+    stop();
+    notify({ type: "feed-tab", available: false });
+    feedSignature = "";
+  });
+  window.addEventListener("pageshow", () => { trackRecentListings(); checkPath(); });
+  window.addEventListener("focus", () => { focusAfterActivation(); updateConfirmation(); scan(); });
+  window.addEventListener("blur", scan);
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || event.origin !== location.origin) return;
+    if (event.data?.type === "poe2-overlay-cells") trackRecentListings();
+    if (["poe2-overlay-query", "poe2-overlay-stats"].includes(event.data?.type)) {
+      publishFeedTab();
+      refreshFeedDetails();
+    }
+  });
+  document.addEventListener("visibilitychange", () => { focusAfterActivation(); scan(); });
+  chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+    if (message.type === "feed-seed") {
+      publishFeedTab(true);
+      refreshFeedDetails(true);
+      seedFeed();
+      reply(true);
+    } else if (message.type === "focus-travel-button") {
+      const row = enabled && livePath.test(location.pathname) && shownListing?.path === location.pathname
+        && Array.from(getRows()).find((item) => item.dataset.id === shownListing.id);
+      if (row && isForeground()) row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      reply(focusTravelButton(row));
+    } else if (message.type === "listing-ready" || message.type === "show-listing") {
+      const candidate = getCandidateRow(message, message.manual);
+      const row = candidate && (getTravelButton(candidate) || getDemandButton(candidate)) ? candidate : null;
+      if (row && message.type === "show-listing") {
+        if (message.manual) {
+          manualFocusUntil = Date.now() + 20000;
+          scan();
+        }
+        shownListing = { id: message.id, path: location.pathname };
+        row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        if (autoClick && !message.manual && message.autoEligible && isForeground() && !attempted.has(message.id)) {
+          wasForeground = true;
+          seen.delete(message.id);
+          scan();
+        } else if ((!autoClick && !isEditing()) || message.manual) {
+          const focused = focusTravelButton(row);
+          pendingFocus = !focused && !isForeground() ? message : null;
+        }
+      }
+      reply(Boolean(row));
+    } else if (message.type === "status") {
+      ready.then(() => reply(status()));
+      return true;
+    } else if (message.type === "set-live-search") {
+      ready.then(() => setLiveSearch(message.search, message.live === true))
+        .then((ok) => reply({ ok })).catch(() => reply({ ok: false }));
+      return true;
+    } else if (message.type === "configure-tab") {
+      if (message.search && message.search !== currentSearch()) {
+        reply({ error: true });
+        return;
+      }
+      ready.then(() => chrome.runtime.sendMessage({
+        type: "save-tab-config", enabled: message.enabled, autoClick: message.autoClick, feedName: message.feedName ?? feedName,
+      })).then((config) => {
+        if (!config || config.error) return reply({ error: true });
+        applyConfig(config);
+        reply(status());
+      }).catch(() => reply({ error: true }));
+      return true;
+    }
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (changes.pauseUntil) applyPause(changes.pauseUntil.newValue ?? 0);
+    if (!changes.delays) return;
+    const next = changes.delays.newValue ?? delayDefaults;
+    if (!validDelayRange(next)) return;
+    const changed = next.minDelay !== delays.minDelay || next.maxDelay !== delays.maxDelay;
+    delays = next;
+    if (!changed) return;
+    cancelActive();
+    scan();
+  });
+
+  trackRecentListings();
+  globalThis.setInterval?.(() => {
+    publishFeedTab(true);
+  }, 10000);
+  observer.observe(document.body, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["class", "data-id", "disabled", "aria-disabled", "hidden", "style"],
+  });
+})();

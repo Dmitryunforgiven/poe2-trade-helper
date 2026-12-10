@@ -1,0 +1,250 @@
+const form = document.querySelector("#settings");
+const autoclickSettings = document.querySelector("#autoclick-settings");
+const fields = document.querySelector("#fields");
+const minimum = document.querySelector("#minimum");
+const maximum = document.querySelector("#maximum");
+const cooldown = document.querySelector("#cooldown");
+const enableTab = document.querySelector("#enable-tab");
+const toggle = document.querySelector("#toggle");
+const tabStatus = document.querySelector("#tab-status");
+const saveStatus = document.querySelector("#save-status");
+const feedName = document.querySelector("#feed-name");
+const saveFeedName = document.querySelector("#save-feed-name");
+let tabId;
+let tabState = null;
+
+function initializePause() {
+  const presets = Array.from(document.querySelectorAll("[data-pause-minutes]"));
+  const cancel = document.querySelector("#pause-cancel");
+  const status = document.querySelector("#pause-status");
+  const time = document.querySelector("#pause-time");
+  const error = document.querySelector("#pause-error");
+  let until = 0;
+  let timer;
+
+  function render() {
+    const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    const paused = seconds > 0;
+    status.textContent = paused ? "Automation is paused across all tabs" : "Pause automation across all tabs";
+    time.hidden = !paused;
+    cancel.hidden = !paused;
+    if (paused) {
+      time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    } else {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  }
+
+  function showPause(value) {
+    until = value;
+    render();
+    if (until > Date.now() && timer === undefined) timer = setInterval(render, 250);
+  }
+
+  async function setPause(minutes) {
+    error.textContent = "";
+    for (const button of [...presets, cancel]) button.disabled = true;
+    try {
+      const resumeAt = Date.now() + minutes * 60000;
+      await chrome.storage.local.set({ pauseUntil: resumeAt });
+      showPause(resumeAt);
+    } catch {
+      error.textContent = "Could not change the pause.";
+    } finally {
+      for (const button of [...presets, cancel]) button.disabled = false;
+    }
+  }
+
+  for (const button of presets) {
+    button.addEventListener("click", () => setPause(Number(button.dataset.pauseMinutes)));
+  }
+  cancel.addEventListener("click", () => setPause(0));
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.pauseUntil) showPause(changes.pauseUntil.newValue ?? 0);
+  });
+  chrome.storage.local.get({ pauseUntil: 0 }).then(({ pauseUntil }) => showPause(pauseUntil))
+    .catch(() => { error.textContent = "Could not load the pause state."; });
+}
+
+initializePause();
+
+async function send(type, data) {
+  const result = await chrome.tabs.sendMessage(tabId, { type, ...data });
+  if (!result || result.error) throw new Error("The trade tab did not accept the setting.");
+  return result;
+}
+
+function showStatus(state) {
+  tabState = state;
+  if (document.activeElement !== feedName) feedName.value = state.feedName ?? "";
+  updateToggles();
+  tabStatus.textContent = !state.enabled ? "Disabled on this tab."
+    : !state.live ? "Enabled on this tab. Waiting for Live Search."
+      : state.autoClick ? "Auto-click runs when the browser window and this tab are active."
+        : "Manual mode. Review the listing, then press Enter on the focused button.";
+}
+
+function updateToggles() {
+  enableTab.checked = Boolean(tabState?.enabled);
+  toggle.checked = Boolean(tabState?.autoClick);
+  enableTab.disabled = !tabState;
+  toggle.disabled = !tabState?.enabled;
+  feedName.disabled = saveFeedName.disabled = !tabState;
+}
+
+function lockToggles() {
+  enableTab.disabled = true;
+  toggle.disabled = true;
+  feedName.disabled = saveFeedName.disabled = true;
+}
+
+document.querySelector("#feed-name-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!tabState) return;
+  const name = feedName.value;
+  lockToggles();
+  try {
+    showStatus(await send("configure-tab", { enabled: tabState.enabled, autoClick: tabState.autoClick, feedName: name }));
+  } catch {
+    tabStatus.textContent = "Could not save the listings group name.";
+  } finally {
+    updateToggles();
+  }
+});
+
+async function saveDelays() {
+  const delays = {
+    minDelay: minimum.valueAsNumber,
+    maxDelay: maximum.valueAsNumber,
+    cooldownSeconds: cooldown.valueAsNumber,
+  };
+  if (!validDelayRange(delays)) {
+    saveStatus.textContent = "Enter a range from 0 to 60,000 ms, with From ≤ To.";
+    return null;
+  }
+  if (!validCooldown(delays.cooldownSeconds)) {
+    saveStatus.textContent = "Enter a whole number from 0 to 3,600 seconds.";
+    return null;
+  }
+  await chrome.storage.local.set({ delays });
+  saveStatus.textContent = "Settings saved.";
+  return delays;
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await saveDelays();
+  } catch {
+    saveStatus.textContent = "Could not save settings.";
+  }
+});
+
+enableTab.addEventListener("change", async () => {
+  const enabled = enableTab.checked;
+  lockToggles();
+  try {
+    showStatus(await send("configure-tab", { enabled, autoClick: false }));
+  } catch {
+    tabStatus.textContent = "Could not change the setting for this tab.";
+  } finally {
+    updateToggles();
+  }
+});
+
+toggle.addEventListener("change", async () => {
+  const autoClick = toggle.checked;
+  lockToggles();
+  try {
+    if (autoClick && !form.checkValidity()) {
+      autoclickSettings.open = true;
+      form.reportValidity();
+      return;
+    }
+
+    if (autoClick && !await saveDelays()) {
+      autoclickSettings.open = true;
+      return;
+    }
+    showStatus(await send("configure-tab", { enabled: true, autoClick }));
+  } catch {
+    tabStatus.textContent = "This tab is unavailable. Reload the page and reopen the extension.";
+  } finally {
+    updateToggles();
+  }
+});
+
+async function initialize() {
+  try {
+    const { delays } = await chrome.storage.local.get({ delays: delayDefaults });
+    showDelays(delays);
+    fields.disabled = false;
+  } catch {
+    saveStatus.textContent = "Could not load settings.";
+    return;
+  }
+
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    tabId = activeTab.id;
+    showStatus(await send("status"));
+  } catch {
+    tabStatus.textContent = "Open PoE2 Trade. If the tab is already open, reload it.";
+  }
+}
+
+function showDelays(delays) {
+  const range = validDelayRange(delays) ? delays : delayDefaults;
+  minimum.value = range.minDelay;
+  maximum.value = range.maxDelay;
+  cooldown.value = validCooldown(range.cooldownSeconds) ? range.cooldownSeconds : delayDefaults.cooldownSeconds;
+}
+
+initialize();
+
+chrome.runtime.onMessage?.addListener((message) => {
+  if (message.type !== "trade-tab-status" || !tabState || message.tab?.tabId !== tabId) return;
+  showStatus(message.tab);
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.delays) showDelays(changes.delays.newValue ?? delayDefaults);
+});
+
+const reconnect = document.querySelector("#reconnect-tabs");
+reconnect.addEventListener("click", async () => {
+  const status = document.querySelector("#reconnect-status");
+  reconnect.disabled = true;
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "reconnect-trade-tabs" });
+    status.textContent = result.error ? "Could not reconnect the trade tabs."
+      : result.count ? `Live Search tabs connected: ${result.count}.` : "No active Live Search tabs found.";
+  } catch {
+    status.textContent = "Could not reconnect the trade tabs.";
+  } finally {
+    status.hidden = false;
+    reconnect.disabled = false;
+  }
+});
+
+async function testOverlay(demo) {
+  const status = document.querySelector("#overlay-status");
+  try {
+    const { connected, calibrated, delivered } = await chrome.runtime.sendMessage({
+      type: demo ? "overlay-demo" : "overlay-test",
+    });
+    status.textContent = !connected ? "The overlay is not registered with this browser."
+      : !calibrated ? "Calibrate the shop grid."
+        : !delivered ? "Open the updated PoE2 Grid Overlay app."
+          : demo ? "Test highlight sent. Switch to the game."
+            : "The overlay is running and the grid is calibrated.";
+  } catch {
+    status.textContent = "Could not check the connection.";
+  }
+}
+
+document.querySelector("#overlay-test").addEventListener("click", () => testOverlay(false));
+document.querySelector("#overlay-demo").addEventListener("click", () => testOverlay(true));
+chrome.storage.session.get("overlayDelivery").then(({ overlayDelivery }) => {
+  if (overlayDelivery) document.querySelector("#overlay-delivery").textContent = overlayDelivery;
+}).catch(() => {});

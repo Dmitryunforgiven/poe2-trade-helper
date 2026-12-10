@@ -1,0 +1,40 @@
+:root {
+  color-scheme: dark;
+  font: 14px/1.45 system-ui, sans-serif;
+  background: #19201e;
+  color: #f3f6f1;
+}
+
+body { width: 300px; margin: 0; padding: 18px; }
+h1 { margin: 0; font-size: 19px; }
+h2 { margin: 0; font-size: 15px; }
+.pause-card { margin: 14px 0; padding: 11px; border: 1px solid #536059; border-radius: 8px; background: #222b27; }
+.pause-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+#pause-status { margin: 2px 0 9px; color: #c1ccc4; font-size: 12px; }
+#pause-time { color: #ffc1af; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pause-buttons { display: flex; flex-wrap: wrap; gap: 5px; }
+.pause-buttons button { padding: 4px 7px; font-size: 12px; }
+#pause-cancel { color: #ffc1af; border-color: #b27868; background: #3a2a27; }
+#pause-error { margin: 7px 0 0; font-size: 12px; color: #ffc1af; }
+#pause-error:empty { display: none; }
+p { margin: 7px 0 12px; }
+#autoclick-settings { margin: 7px 0 11px; border: 1px solid #536059; border-radius: 6px; }
+#autoclick-settings > summary { cursor: pointer; padding: 8px 10px; }
+#autoclick-settings[open] > summary { border-bottom: 1px solid #536059; }
+#settings { padding: 10px; }
+#fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.range { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.hint { color: #c1ccc4; font-size: 12px; }
+input[type="number"], button { font: inherit; border-radius: 5px; padding: 6px 9px; }
+input[type="number"] { box-sizing: border-box; display: block; width: 100%; margin-top: 4px; background: #252e2a; border: 1px solid #637169; }
+button { cursor: pointer; border: 1px solid #6f897a; background: #303e36; color: inherit; }
+.autoclick-option { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #536059; border-radius: 6px; }
+.autoclick-option + .autoclick-option { margin-top: 6px; }
+.autoclick-option input { margin: 0; accent-color: #c5ebd3; }
+#feed-name-form { display: flex; align-items: flex-end; gap: 8px; margin: 10px 0; }
+#feed-name-form label { flex: 1; min-width: 0; font-size: 12px; }
+#feed-name { box-sizing: border-box; display: block; width: 100%; margin-top: 4px; padding: 6px 8px; color: inherit; background: #252e2a; border: 1px solid #637169; border-radius: 5px; font: inherit; }
+#save-feed-name { font-size: 12px; }
+button:disabled { opacity: .5; cursor: default; }
+#save-status { margin-bottom: 0; }
+#save-status:empty { display: none; }

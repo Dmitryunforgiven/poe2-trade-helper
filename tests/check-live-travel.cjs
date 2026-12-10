@@ -1,0 +1,823 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const extension = path.join(__dirname, "../extension");
+const scripts = ["settings.js", "content.js"].map((file) => fs.readFileSync(path.join(extension, file), "utf8"));
+const route = "/trade2/search/poe2/Standard/example";
+const location = { pathname: route };
+const timers = new Map();
+const events = new Map();
+let sequence = 0;
+let observe;
+let onMessage;
+let onStorage;
+let rows = [];
+let liveControl = null;
+let focused = true;
+let windowFocused = true;
+let tabConfig = { enabled: false, autoClick: false };
+let now = 10000;
+let lock = Promise.resolve();
+const stored = { delays: { minDelay: 250, maxDelay: 250, cooldownSeconds: 0 } };
+const notices = [];
+const document = {
+  body: {},
+  visibilityState: "visible",
+  hasFocus: () => focused,
+  addEventListener: (type, cb) => events.set(type, cb),
+  querySelectorAll: (selector) => selector === "button, a, [role='button']" ? (liveControl ? [liveControl] : []) : rows,
+};
+
+const context = vm.createContext({
+  location,
+  document,
+  Date: { now: () => now },
+  navigator: {
+    locks: {
+      request(_name, callback) {
+        const result = lock.then(callback);
+        lock = result.catch(() => {});
+        return result;
+      },
+    },
+  },
+  window: { addEventListener: (type, cb) => events.set(type, cb) },
+  MutationObserver: class {
+    constructor(callback) { observe = callback; }
+    observe() {}
+    disconnect() {}
+  },
+  chrome: {
+    runtime: {
+      onMessage: { addListener: (cb) => { onMessage = cb; } },
+      async sendMessage(message) {
+        if (message.type === "get-tab-config") return tabConfig;
+        if (message.type === "save-tab-config") {
+          tabConfig = { enabled: message.enabled, autoClick: message.enabled && message.autoClick };
+          return tabConfig;
+        }
+        if (message.type === "can-auto-click") return windowFocused && tabConfig.enabled && tabConfig.autoClick;
+        notices.push(message);
+      },
+    },
+    storage: {
+      onChanged: { addListener: (cb) => { onStorage = cb; } },
+      local: {
+        async get(defaults) { return { ...defaults, ...stored }; },
+        async set(values) { Object.assign(stored, values); },
+      },
+    },
+  },
+  setTimeout(callback, delay) {
+    timers.set(++sequence, { callback, delay, due: now + delay });
+    return sequence;
+  },
+  clearTimeout: (id) => timers.delete(id),
+});
+
+for (const script of scripts) vm.runInContext(script, context);
+
+function message(type, delays = { minDelay: 250, maxDelay: 250 }, fields = {}) {
+  let state;
+  onMessage({ ...fields, type, delays }, {}, (value) => { state = value; });
+  return state;
+}
+
+function status() {
+  return new Promise((resolve) => onMessage({ type: "status" }, {}, resolve));
+}
+
+function configure(enabled, autoClick = false, range = { minDelay: 250, maxDelay: 250 }) {
+  if (autoClick) {
+    stored.delays = { ...stored.delays, ...range };
+    onStorage({ delays: { newValue: stored.delays } }, "local");
+  }
+  return new Promise((resolve) => onMessage({ type: "configure-tab", enabled, autoClick }, {}, resolve));
+}
+
+function listing(id, label = "Travel to Hideout") {
+  let row;
+  const button = {
+    textContent: label,
+    disabled: false,
+    clicks: 0,
+    focuses: 0,
+    getClientRects: () => [{}],
+    matches() { return this.disabled; },
+    click() { this.clicks++; },
+    closest(selector) {
+      if (selector === "button.direct-btn") return this;
+      return selector.startsWith(".resultset") ? row : null;
+    },
+    setAttribute() {},
+    removeAttribute() {},
+    blur() { if (document.activeElement === this) document.activeElement = null; },
+    focus() { this.focuses++; document.activeElement = this; },
+  };
+  row = {
+    dataset: { id }, isConnected: true, button, scrolls: 0,
+    scrollIntoView() { this.scrolls++; },
+    matches: () => true,
+    contains: (element) => element === button,
+    querySelectorAll: () => [button],
+  };
+  return row;
+}
+
+async function runTimers() {
+  const next = Math.min(...Array.from(timers.values(), ({ due }) => due));
+  if (Number.isFinite(next)) await advance(next - now);
+}
+
+async function advance(ms) {
+  const target = now + ms;
+  while (timers.size) {
+    const [id, timer] = Array.from(timers).sort((a, b) => a[1].due - b[1].due)[0];
+    if (timer.due > target) break;
+    now = timer.due;
+    timers.delete(id);
+    await timer.callback();
+  }
+  now = target;
+}
+
+async function test() {
+  assert.equal((await status()).enabled, false);
+  const activation = await configure(true);
+  assert.equal(activation.enabled, true);
+  assert.equal(activation.autoClick, false);
+  assert.equal(activation.live, false);
+  const outsideLive = listing("outside-live");
+  rows = [outsideLive];
+  observe();
+  assert.equal(timers.size, 0);
+  location.pathname += "/live";
+  const existing = listing("existing");
+  rows = [existing];
+  assert.equal((await configure(true, true)).autoClick, true);
+
+  const first = listing("first");
+  const second = listing("second", "Direct Whisper");
+  rows = [first, second, existing];
+  observe();
+  assert.deepEqual([...timers.values()].map(({ delay }) => delay), [250]);
+  await runTimers();
+  assert.equal(first.button.clicks, 1);
+  assert.equal(existing.button.clicks, 0);
+  assert.equal(second.button.clicks, 0);
+  first.button.textContent = "Teleport anyway?";
+  second.button.textContent = "Travel to Hideout";
+  observe();
+  await runTimers();
+  assert.equal(first.button.clicks, 1);
+  assert.equal(second.button.clicks, 1);
+
+  const removed = listing("removed");
+  const replaced = listing("first");
+  const delayed = listing("delayed");
+  delayed.button.disabled = true;
+  rows = [replaced, removed, delayed];
+  observe();
+  assert.equal(timers.size, 1);
+  rows = [delayed, replaced];
+  delayed.button.disabled = false;
+  observe();
+  assert.equal(timers.size, 1);
+  vm.runInContext("Math.random = () => 0.99999", context);
+  onStorage({ delays: { newValue: { minDelay: 100, maxDelay: 350 } } }, "local");
+  assert.deepEqual([...timers.values()].map(({ delay }) => delay), [350]);
+  await runTimers();
+  assert.equal(delayed.button.clicks, 1);
+  assert.equal(removed.button.clicks, 0);
+  assert.equal(replaced.button.clicks, 0);
+
+  const canceled = listing("canceled");
+  rows.unshift(canceled);
+  observe();
+  assert.equal(timers.size, 1);
+  location.pathname = route;
+  events.get("popstate")();
+  assert.equal(timers.size, 0);
+  assert.equal(canceled.button.clicks, 0);
+  assert.equal((await status()).live, false);
+  assert.equal((await status()).enabled, true);
+
+  location.pathname += "/live";
+  assert.equal((await configure(true, true, { minDelay: 0, maxDelay: 0 })).autoClick, true);
+  const immediate = listing("immediate");
+  rows.unshift(immediate);
+  observe();
+  assert.deepEqual([...timers.values()].map(({ delay }) => delay), [0]);
+  assert.equal((await configure(true)).autoClick, false);
+  assert.equal(timers.size, 0);
+  assert.equal(immediate.button.clicks, 0);
+
+  assert.equal((await configure(true, true)).autoClick, true);
+  const beforeBlur = listing("before-blur");
+  rows.unshift(beforeBlur);
+  observe();
+  assert.equal(timers.size, 1);
+  focused = false;
+  events.get("blur")();
+  assert.equal(timers.size, 0);
+  const whileBlurred = listing("while-blurred");
+  rows.unshift(whileBlurred);
+  observe();
+  assert.equal(timers.size, 0);
+
+  // A listing can arrive between the last background scan and the focus event.
+  const justBeforeFocus = listing("just-before-focus");
+  rows.unshift(justBeforeFocus);
+  focused = true;
+  events.get("focus")();
+  assert.equal(timers.size, 0);
+  assert.equal(beforeBlur.button.clicks, 0);
+  assert.equal(whileBlurred.button.clicks, 0);
+  assert.equal(justBeforeFocus.button.clicks, 0);
+
+  const afterFocus = listing("after-focus");
+  rows.unshift(afterFocus);
+  observe();
+  await runTimers();
+  assert.equal(afterFocus.button.clicks, 1);
+
+  const beforeHide = listing("before-hide");
+  rows.unshift(beforeHide);
+  observe();
+  assert.equal(timers.size, 1);
+  document.visibilityState = "hidden";
+  events.get("visibilitychange")();
+  assert.equal(timers.size, 0);
+  document.visibilityState = "visible";
+  events.get("visibilitychange")();
+  assert.equal(beforeHide.button.clicks, 0);
+
+  const atTimeout = listing("at-timeout");
+  rows.unshift(atTimeout);
+  observe();
+  assert.equal(timers.size, 1);
+  focused = false;
+  await runTimers();
+  assert.equal(atTimeout.button.clicks, 0);
+
+  focused = true;
+  events.get("focus")();
+  const batch = [listing("batch-1"), listing("batch-2"), listing("batch-3")];
+  rows.unshift(...batch);
+  observe();
+  assert.equal(timers.size, 1);
+  await advance(249);
+  assert.deepEqual(batch.map(({ button }) => button.clicks), [0, 0, 0]);
+  await advance(1);
+  assert.deepEqual(batch.map(({ button }) => button.clicks), [1, 0, 0]);
+  await advance(249);
+  assert.deepEqual(batch.map(({ button }) => button.clicks), [1, 0, 0]);
+  await advance(251);
+  assert.deepEqual(batch.map(({ button }) => button.clicks), [1, 1, 1]);
+
+  stored.delays.cooldownSeconds = 3;
+  await advance(3000);
+  const limited = [listing("limited-1"), listing("limited-2"), listing("limited-3")];
+  rows.unshift(...limited);
+  observe();
+  await advance(250);
+  assert.deepEqual(limited.map(({ button }) => button.clicks), [1, 0, 0]);
+  await advance(2999);
+  assert.deepEqual(limited.map(({ button }) => button.clicks), [1, 0, 0]);
+  await advance(1);
+  assert.deepEqual(limited.map(({ button }) => button.clicks), [1, 1, 0]);
+  await advance(250);
+  rows = rows.filter((row) => row !== limited[2]);
+  observe();
+  await advance(3000);
+  assert.deepEqual(limited.map(({ button }) => button.clicks), [1, 1, 0]);
+
+  await configure(true);
+  location.pathname = route;
+  observe();
+  location.pathname += "/live";
+  observe();
+  notices.length = 0;
+  observe();
+  assert.equal(notices.length, 0);
+  focused = false;
+  document.visibilityState = "hidden";
+  const background = listing("background-candidate");
+  background.button.disabled = true;
+  rows.unshift(background);
+  observe();
+  assert.equal(notices.length, 0);
+  const foundAt = now;
+  await advance(120);
+  background.button.disabled = false;
+  observe();
+  assert.equal(notices.length, 1);
+  const notice = notices[0];
+  assert.equal(notice.id, "background-candidate");
+  assert.equal(notice.foundAt, foundAt);
+  assert.equal(timers.size, 0);
+  assert.equal(message("listing-ready", undefined, notice), true);
+  assert.equal(message("show-listing", undefined, { id: notice.id, foundAt: notice.foundAt }), true);
+  assert.equal(background.scrolls, 1);
+  assert.equal(background.button.focuses, 0);
+  focused = true;
+  document.visibilityState = "visible";
+  const searchField = { closest() { return this; } };
+  document.activeElement = searchField;
+  assert.equal(message("show-listing", undefined, notice), true);
+  assert.equal(document.activeElement, searchField);
+  document.activeElement = null;
+  assert.equal(message("show-listing", undefined, notice), true);
+  assert.equal(document.activeElement, background.button);
+  assert.equal(background.button.clicks, 0);
+  document.activeElement = searchField;
+  assert.equal(message("focus-travel-button"), true);
+  assert.equal(document.activeElement, background.button);
+  assert.equal(background.button.clicks, 0);
+  background.button.disabled = true;
+  assert.equal(message("focus-travel-button"), false);
+  background.button.disabled = false;
+  await advance(60001);
+  assert.equal(message("listing-ready", undefined, { id: notice.id, foundAt: notice.foundAt }), false);
+  assert.equal(background.button.clicks, 0);
+
+  focused = true;
+  document.visibilityState = "visible";
+  assert.equal((await configure(true, true)).autoClick, true);
+  const pendingPause = listing("queued-before-global-pause");
+  rows.unshift(pendingPause);
+  observe();
+  assert.equal(timers.size, 1);
+  stored.pauseUntil = now + 25000;
+  onStorage({ pauseUntil: { newValue: stored.pauseUntil } }, "local");
+  assert.equal(timers.size, 0);
+  const insidePause = listing("global-pause-listing");
+  const noticesBeforePause = notices.length;
+  rows.unshift(insidePause);
+  observe();
+  await advance(1000);
+  assert.equal(notices.length, noticesBeforePause);
+  assert.equal(insidePause.button.clicks + pendingPause.button.clicks, 0);
+
+  stored.pauseUntil = now;
+  onStorage({ pauseUntil: { newValue: stored.pauseUntil } }, "local");
+  await advance(1);
+  const afterResume = listing("after-global-resume");
+  rows.unshift(afterResume);
+  observe();
+  await advance(250);
+  assert.equal(afterResume.button.clicks, 1);
+  assert.equal(insidePause.button.clicks + pendingPause.button.clicks, 0);
+
+  const unfocusedBrowser = listing("browser-window-in-background");
+  rows.unshift(unfocusedBrowser);
+  observe();
+  windowFocused = false;
+  await advance(250);
+  assert.equal(unfocusedBrowser.button.clicks, 0);
+  windowFocused = true;
+  await configure(true);
+  const demanded = listing("manual-in-demand");
+  rows.unshift(demanded);
+  observe();
+  demanded.button.focus();
+  events.get("click")({ isTrusted: true, target: demanded.button });
+  assert.equal(notices.at(-1).type, "hold-listing");
+  demanded.button.textContent = "Teleport anyway?";
+  observe();
+  assert.equal(document.activeElement, demanded.button);
+  assert.equal(demanded.button.focuses, 2);
+  assert.equal(demanded.button.clicks, 0);
+  assert.equal(notices.at(-1).state, "demand");
+  let blockedRepeat = false;
+  events.get("keydown")({
+    key: "Enter", repeat: true, target: demanded.button,
+    preventDefault() { blockedRepeat = true; },
+  });
+  assert.equal(blockedRepeat, true);
+  events.get("click")({ isTrusted: true, target: demanded.button });
+  assert.equal(notices.at(-1).type, "release-listing");
+
+  const alreadyVisible = listing("existing-live-row");
+  alreadyVisible.querySelector = (selector) => ({
+    innerText: selector.includes("item-popup") ? "  Dusk\n Staff  " : "Asking Price: 3 Exalted Orbs",
+  });
+  rows.unshift(alreadyVisible);
+  assert.equal(message("feed-seed"), true);
+  const seeded = notices.at(-1);
+  assert.equal(seeded.type, "feed-listed");
+  assert.equal(seeded.listings[0].name, "Dusk Staff");
+  assert.equal(seeded.listings[0].price, "3 Exalted Orbs");
+  assert.equal(seeded.listings[0].state, "visible");
+  const noticeCount = notices.length;
+  observe();
+  assert.equal(notices.length, noticeCount);
+
+  const removedFromFeed = (id) => notices.some((notice) => notice.type === "feed-gone" && notice.ids.includes(id));
+  alreadyVisible.button.textContent = "";
+  observe();
+  await advance(599);
+  assert.equal(removedFromFeed(alreadyVisible.dataset.id), false);
+  await advance(1);
+  assert.equal(removedFromFeed(alreadyVisible.dataset.id), true);
+
+  const confirmationRow = listing("briefly-missing");
+  confirmationRow.querySelector = alreadyVisible.querySelector;
+  rows.unshift(confirmationRow);
+  observe();
+  events.get("click")({ isTrusted: true, target: confirmationRow.button });
+  confirmationRow.button.textContent = "";
+  observe();
+  await advance(900);
+  confirmationRow.button.textContent = "Teleport anyway?";
+  observe();
+  await advance(1500);
+  assert.equal(removedFromFeed(confirmationRow.dataset.id), false);
+
+  liveControl = {
+    get textContent() { return location.pathname.endsWith("/live") ? "− Deactivate Live Search" : "+ Activate Live Search"; },
+    matches: () => false,
+    click() {
+      location.pathname = location.pathname.endsWith("/live") ? route : route + "/live";
+    },
+  };
+  const setLive = (live) => new Promise((resolve) =>
+    onMessage({ type: "set-live-search", search: route, live }, {}, resolve));
+  assert.equal((await setLive(false)).ok, true);
+  assert.equal((await status()).live, false);
+  assert.equal((await setLive(true)).ok, true);
+  assert.equal((await status()).live, true);
+
+  await checkAutoSwitch();
+  await checkReconnectLiveTabs();
+  await checkPerTabConfiguration();
+  await checkPopupWithoutCommands();
+  console.log("Live Search behavior checks passed.");
+}
+
+async function checkPerTabConfiguration() {
+  const saved = {};
+  const listeners = [];
+  let browserFocused = false;
+  const chrome = {
+    runtime: { onMessage: { addListener(callback) { listeners.push(callback); } } },
+    storage: {
+      session: {
+        async get(defaults) { return { ...defaults, ...saved }; },
+        async set(items) { Object.assign(saved, items); },
+      },
+    },
+    windows: {
+      onFocusChanged: { addListener() {} },
+      async get(id) { return { id, focused: browserFocused }; },
+    },
+    tabs: { async get(id) { return { id, active: id === 4, windowId: 7 }; } },
+  };
+  const workerContext = vm.createContext({ chrome });
+  vm.runInContext(fs.readFileSync(path.join(extension, "background.js"), "utf8"), workerContext);
+  function call(id, message) {
+    return new Promise((resolve) => {
+      for (const listener of listeners) listener(message, { tab: { id, windowId: 7 }, frameId: 0 }, resolve);
+    });
+  }
+  assert.equal((await call(4, { type: "get-tab-config" })).enabled, false);
+  await call(4, { type: "save-tab-config", enabled: true, autoClick: false });
+  assert.equal((await call(4, { type: "get-tab-config" })).autoClick, false);
+  assert.equal((await call(5, { type: "get-tab-config" })).enabled, false);
+  await call(4, { type: "save-tab-config", enabled: true, autoClick: true });
+  await call(5, { type: "save-tab-config", enabled: true, autoClick: true });
+  assert.equal(await call(4, { type: "can-auto-click" }), false);
+  browserFocused = true;
+  assert.equal(await call(4, { type: "can-auto-click" }), true);
+  assert.equal(await call(5, { type: "can-auto-click" }), false);
+}
+
+async function checkReconnectLiveTabs() {
+  const operations = [];
+  let attached = false;
+  const chrome = {
+    runtime: { onMessage: { addListener() {} } },
+    windows: { onFocusChanged: { addListener() {} } },
+    tabs: {
+      async query(filter) {
+        assert.equal(filter.url, "https://www.pathofexile.com/trade2/*");
+        return [{ id: 42 }];
+      },
+      async sendMessage(id, message) {
+        operations.push(message.type);
+        assert.equal(id, 42);
+        if (!attached) throw new Error("Extension context invalidated.");
+        return { live: true, enabled: true };
+      },
+    },
+    scripting: {
+      async executeScript(request) {
+        operations.push(request.world ?? "ISOLATED");
+        assert.equal(request.target.tabId, 42);
+        attached = true;
+      },
+      async insertCSS(request) {
+        operations.push(request.files[0]);
+      },
+    },
+  };
+  const workerContext = vm.createContext({ chrome });
+  vm.runInContext(fs.readFileSync(path.join(extension, "background.js"), "utf8"), workerContext);
+  assert.equal(await vm.runInContext("reconnectTradeTabs()", workerContext), 1);
+  assert.deepEqual(operations, ["status", "ISOLATED", "MAIN", "trade-focus.css", "status", "feed-seed"]);
+  operations.length = 0;
+  assert.equal(await vm.runInContext("reconnectTradeTabs(true)", workerContext), 1);
+  assert.deepEqual(operations, ["status", "feed-seed"]);
+}
+
+async function checkPopupWithoutCommands() {
+  const popup = fs.readFileSync(path.join(extension, "popup.js"), "utf8");
+  const elements = new Map();
+  const requests = [];
+  let config = { enabled: false, autoClick: false, live: false };
+  const chrome = {
+    get commands() { throw new Error("The popup must not query commands"); },
+    runtime: {},
+    storage: {
+      local: { async get(defaults) { return defaults; }, async set() {} },
+      session: { async get() { return {}; } },
+      onChanged: { addListener() {} },
+    },
+    tabs: {
+      async query() { return [{ id: 8 }]; },
+      async sendMessage(id, { type, enabled, autoClick }) {
+        requests.push({ id, type });
+        if (type === "configure-tab") config = { ...config, enabled, autoClick };
+        return config;
+      },
+    },
+  };
+  const popupContext = vm.createContext({
+    chrome, clearInterval,
+    document: {
+      querySelectorAll: () => [],
+      querySelector(selector) {
+        if (!elements.has(selector)) {
+          elements.set(selector, {
+            textContent: "",
+            checkValidity() { return this.valid !== false; },
+            reportValidity() { this.reported = true; return this.checkValidity(); },
+            get valueAsNumber() { return Number(this.value); },
+            addEventListener(type, cb) { this[type] = cb; },
+          });
+        }
+        return elements.get(selector);
+      },
+    },
+  });
+  vm.runInContext(scripts[0], popupContext);
+  vm.runInContext(popup, popupContext);
+  await new Promise(setImmediate);
+  assert.equal(typeof elements.get("#overlay-test").click, "function");
+  const toggle = elements.get("#toggle");
+  const enable = elements.get("#enable-tab");
+  assert.equal(toggle.checked, false);
+  assert.equal(toggle.disabled, true);
+  assert.deepEqual(requests, [{ id: 8, type: "status" }]);
+  assert.equal(enable.disabled, false);
+  enable.checked = true;
+  await enable.change();
+  assert.equal(toggle.disabled, false);
+  assert.equal(toggle.checked, false);
+  const form = elements.get("#settings");
+  const disclosure = elements.get("#autoclick-settings");
+  form.valid = false;
+  toggle.checked = true;
+  await toggle.change();
+  assert.equal(disclosure.open, true);
+  assert.equal(form.reported, true);
+  assert.equal(toggle.checked, false);
+  assert.equal(requests.length, 2);
+  form.valid = true;
+  toggle.checked = true;
+  await toggle.change();
+  assert.equal(toggle.checked, true);
+  toggle.checked = false;
+  await toggle.change();
+  assert.equal(toggle.checked, false);
+  assert.deepEqual(requests.map(({ type }) => type),
+    ["status", "configure-tab", "configure-tab", "configure-tab"]);
+}
+
+async function checkAutoSwitch() {
+  const switches = [];
+  const session = {};
+  const profile = { pauseUntil: 0 };
+  let browserFocused = false;
+  const listeners = [];
+  let onFocus;
+  let fireTimer;
+  let releaseHoldTimer;
+  let automaticClickEligible;
+  let onCommand;
+  let nativeMessage;
+  let storageChanged;
+  const nativePackets = [];
+  const chrome = {
+    runtime: {
+      onMessage: { addListener(callback) { listeners.push(callback); } },
+      connectNative() {
+        return {
+          postMessage(command) { nativePackets.push(command); },
+          onMessage: { addListener(callback) { nativeMessage = callback; } },
+          onDisconnect: { addListener() {} },
+        };
+      },
+    },
+    commands: { onCommand: { addListener(callback) { onCommand = callback; } } },
+    storage: {
+      local: {
+        async get(defaults) { return { ...defaults, ...profile }; },
+        async set(values) {
+          Object.assign(profile, values);
+          storageChanged(Object.fromEntries(Object.entries(values).map(([key, newValue]) => [key, { newValue }])), "local");
+        },
+      },
+      onChanged: { addListener(callback) { storageChanged = callback; } },
+      session: {
+        async get() { return { ...session }; },
+        async set(values) { Object.assign(session, values); },
+      },
+    },
+    tabs: {
+      async query() { return [{ id: 2 }]; },
+      async sendMessage(id, message) {
+        switches.push([id, message.type, message.id]);
+        if (message.type === "show-listing") automaticClickEligible = message.autoEligible;
+        return message.id !== "removed";
+      },
+      async update(id, options) {
+        switches.push([id, options.active]);
+        return { windowId: 7 };
+      },
+    },
+    windows: {
+      WINDOW_ID_NONE: -1,
+      onFocusChanged: { addListener(callback) { onFocus = callback; } },
+      async getLastFocused() { return { id: 6, focused: browserFocused }; },
+      async update(id, options) { switches.push([id, options.focused]); },
+    },
+  };
+  const worker = fs.readFileSync(path.join(extension, "background.js"), "utf8");
+  function onListing(message, sender) {
+    for (const listener of listeners) listener(message, sender);
+  }
+  const workerContext = vm.createContext({
+    chrome,
+    Date: { now: () => now },
+    setTimeout(callback, delay) {
+      if (delay === 75) { fireTimer = callback; return 1; }
+      releaseHoldTimer = callback;
+      return 2;
+    },
+    clearTimeout(id) { if (id === 2) releaseHoldTimer = null; },
+  });
+  vm.runInContext(worker, workerContext);
+  vm.runInContext(fs.readFileSync(path.join(extension, "settings.js"), "utf8"), workerContext);
+  onListing({ type: "new-listing", id: "first", foundAt: now - 1 }, { tab: { id: 1 }, frameId: 0 });
+  onListing({ type: "new-listing", id: "latest", foundAt: now }, { tab: { id: 2 }, frameId: 0 });
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches, []);
+  assert.equal(session.latestListing.id, "latest");
+
+  browserFocused = true;
+  onFocus(6);
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches, [[2, "listing-ready", "latest"], [2, true], [7, true], [2, "show-listing", "latest"]]);
+  assert.equal(session.latestListing.shown, true);
+
+  onFocus(7);
+  await vm.runInContext("work", workerContext);
+  assert.equal(switches.length, 4);
+
+  now++;
+  onListing({ type: "new-listing", id: "removed", foundAt: now }, { tab: { id: 3 }, frameId: 0 });
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.slice(4), [[3, "listing-ready", "removed"]]);
+
+  profile.pauseUntil = now + 25000;
+  now++;
+  onListing({ type: "new-listing", id: "paused-tab-1", foundAt: now }, { tab: { id: 1 }, frameId: 0 });
+  onListing({ type: "new-listing", id: "paused-tab-2", foundAt: now + 1 }, { tab: { id: 2 }, frameId: 0 });
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  onFocus(6);
+  await vm.runInContext("work", workerContext);
+  assert.equal(switches.length, 5);
+
+  const duringPause = now;
+  profile.pauseUntil = now + 10;
+  now = profile.pauseUntil + 1;
+  onListing({ type: "new-listing", id: "late-paused-event", foundAt: duringPause }, { tab: { id: 1 }, frameId: 0 });
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.equal(switches.length, 5);
+  onListing({ type: "new-listing", id: "new-after-pause", foundAt: now }, { tab: { id: 2 }, frameId: 0 });
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.slice(5), [
+    [2, "listing-ready", "new-after-pause"], [2, true], [7, true], [2, "show-listing", "new-after-pause"],
+  ]);
+  const count = switches.length;
+  await onCommand("focus-travel-button");
+  assert.deepEqual(switches.slice(count), [[2, "focus-travel-button", undefined]]);
+
+  const id = "b".repeat(64);
+  const sender = { tab: { id: 9 }, frameId: 0 };
+  const group = { type: "feed-tab", enabled: true, search: "/rare-staves", title: "Staves", filters: "Rarity rare" };
+  onListing({ ...group, live: false }, sender);
+  assert.equal(nativePackets.at(-1).tabs[0].live, false);
+  assert.equal(nativePackets.at(-1).listings.length, 0);
+  nativeMessage({ kind: "feed" });
+  onListing({ ...group, live: true }, sender);
+  nativeMessage({ kind: "feed" });
+  onListing({
+    type: "feed-listed",
+    listings: [{ id, foundAt: now, name: "Dusk Staff", price: "3 exalted" }],
+  }, sender);
+  const packet = nativePackets.at(-1);
+  assert.equal(packet.kind, "feed");
+  assert.equal(packet.listings[0].name, "Dusk Staff");
+  assert.equal(packet.tabs[0].title, "Staves");
+  browserFocused = false;
+  nativeMessage({ kind: "open-listing", listing: packet.listings[0] });
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.slice(-4), [[9, "listing-ready", id], [9, true], [7, true], [9, "show-listing", id]]);
+  onListing({ type: "new-listing", id: "arrived-during-hold", foundAt: ++now }, { tab: { id: 3 }, frameId: 0 });
+  fireTimer();
+  browserFocused = true;
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.at(-1), [9, "show-listing", id]);
+  now += 20000;
+  releaseHoldTimer();
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.at(-1), [3, "show-listing", "arrived-during-hold"]);
+  assert.equal(automaticClickEligible, false);
+  const otherSender = { tab: { id: 10 }, frameId: 0 };
+  const otherGroup = { ...group, search: "/rings", title: "Rings", live: true };
+  nativeMessage({ kind: "feed" });
+  onListing(otherGroup, otherSender);
+  assert.deepEqual(Array.from(nativePackets.at(-1).tabs, ({ tabId }) => tabId), [9, 10]);
+  nativeMessage({ kind: "feed" });
+  const published = nativePackets.length;
+  onListing(otherGroup, otherSender);
+  assert.equal(nativePackets.length, published);
+  onListing({ ...group, enabled: false }, sender);
+  assert.deepEqual(Array.from(nativePackets.at(-1).tabs, ({ tabId }) => tabId), [10]);
+  assert.equal(nativePackets.at(-1).listings.length, 0);
+  nativeMessage({ kind: "open-listing", listing: packet.listings[0] });
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.at(-1), [3, "show-listing", "arrived-during-hold"]);
+  nativeMessage({ kind: "feed" });
+  onListing({ ...otherGroup, enabled: false }, otherSender);
+  assert.equal(nativePackets.at(-1).tabs.length, 0);
+
+  nativeMessage({ kind: "feed" });
+  onListing({ ...group, enabled: true, live: true }, sender);
+  onListing(otherGroup, otherSender);
+  const postItem = (source, id, foundAt, state = "ready") =>
+    onListing({ type: "feed-listed", listings: [{ id, foundAt, state, name: "Test item" }] }, source);
+  postItem(sender, id, now, "loading");
+  postItem(otherSender, id, now);
+  nativeMessage({ kind: "feed" });
+  assert.equal(nativePackets.at(-1).listings.length, 2);
+  assert.equal(nativePackets.at(-1).listings.find(entry => entry.tabId === 9).state, "loading");
+  postItem(sender, id, now);
+  nativeMessage({ kind: "feed" });
+  assert.equal(nativePackets.at(-1).listings.find(entry => entry.tabId === 9).state, "ready");
+  const action = vm.runInContext("applyOverlayAction", workerContext);
+  await action({ type: "clear-tab", tabId: 9, search: "/rare-staves" });
+  postItem(sender, id, now);
+  nativeMessage({ kind: "feed" });
+  assert.deepEqual(Array.from(nativePackets.at(-1).listings, ({ tabId }) => tabId), [10]);
+  postItem(sender, "c".repeat(64), ++now);
+  nativeMessage({ kind: "feed" });
+  assert.deepEqual(Array.from(nativePackets.at(-1).listings, ({ tabId }) => tabId), [9, 10]);
+  await action({ type: "pause", minutes: 25 });
+  nativeMessage({ kind: "feed" });
+  assert.equal(nativePackets.at(-1).settings.pauseUntil, now + 25 * 60000);
+  const delays = { minDelay: 200, maxDelay: 400, cooldownSeconds: 6 };
+  await action({ type: "delays", delays });
+  nativeMessage({ kind: "feed" });
+  assert.deepEqual(nativePackets.at(-1).settings.delays, delays);
+  storageChanged({ pauseUntil: { newValue: 0 } }, "local");
+  nativeMessage({ kind: "feed" });
+  assert.equal(nativePackets.at(-1).settings.pauseUntil, 0);
+  onListing({ type: "feed-gone", ids: ["c".repeat(64)] }, sender);
+  nativeMessage({ kind: "feed" });
+  assert.deepEqual(Array.from(nativePackets.at(-1).listings, ({ tabId }) => tabId), [10]);
+}
+
+test().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -1,0 +1,10 @@
+button[data-poe2-demand-focus]:focus {
+  outline: 2px solid #e8ba63;
+  outline-offset: 3px;
+}
+
+button[data-poe2-demand-focus]:focus::after {
+  display: block;
+  color: #e8ba63;
+  content: "Press Enter to teleport anyway";
+}

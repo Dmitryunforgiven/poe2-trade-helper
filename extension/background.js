@@ -1,0 +1,469 @@
+globalThis.importScripts?.("settings.js");
+
+let incoming = null;
+let switchTimer = null;
+let work = Promise.resolve();
+const overlayHost = "com.poe2.grid_overlay";
+let overlayPort = null;
+let lastOverlayRequest = 0;
+let listingHold = null;
+let holdTimer = null;
+let feedSending = false;
+let feedDirty = false;
+const feedEntries = new Map();
+const feedTabs = new Map();
+const clearedTabs = new Map();
+const clearPrefix = "feed-cleared:";
+const profileDefaults = { pauseUntil: 0, delays: globalThis.delayDefaults };
+let overlaySettings = profileDefaults;
+const defaultTabConfig = { enabled: false, autoClick: false };
+
+chrome.storage?.session?.get(null).then((stored) => {
+  for (const [key, cutoff] of Object.entries(stored)) {
+    if (!key.startsWith(clearPrefix) || !cutoff || typeof cutoff.search !== "string") continue;
+    const tabId = Number(key.slice(clearPrefix.length));
+    if (clearedTabs.has(tabId)) continue;
+    clearedTabs.set(tabId, cutoff);
+    for (const [entryKey, entry] of feedEntries) {
+      if (entry.tabId === tabId && feedTabs.get(tabId)?.search === cutoff.search
+          && (entry.foundAt <= cutoff.at || entry.seeded)) feedEntries.delete(entryKey);
+    }
+  }
+  if (feedTabs.size) sendFeed();
+}).catch(() => {});
+
+chrome.storage?.local?.get(profileDefaults).then((settings) => {
+  overlaySettings = settings;
+  if (feedTabs.size) sendFeed();
+}).catch(() => {});
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== "local" || !changes.delays && !changes.pauseUntil) return;
+  overlaySettings = {
+    pauseUntil: changes.pauseUntil ? changes.pauseUntil.newValue ?? 0 : overlaySettings.pauseUntil,
+    delays: changes.delays ? changes.delays.newValue ?? profileDefaults.delays : overlaySettings.delays,
+  };
+  if (feedTabs.size) sendFeed();
+});
+
+function configKey(tabId) {
+  return `trade-tab:${tabId}`;
+}
+
+async function getTabConfig(tabId) {
+  const key = configKey(tabId);
+  const values = await chrome.storage.session.get({ [key]: defaultTabConfig });
+  return values[key];
+}
+
+chrome.tabs.onRemoved?.addListener((tabId) => {
+  chrome.storage.session.remove([configKey(tabId), clearPrefix + tabId]).catch(() => {});
+  clearedTabs.delete(tabId);
+  removeFeedTab(tabId);
+});
+
+function removeFeedTab(tabId) {
+  if (listingHold?.tabId === tabId) releaseListingHold(listingHold);
+  if (!feedTabs.delete(tabId)) return;
+  for (const [key, entry] of feedEntries) {
+    if (entry.tabId === tabId) feedEntries.delete(key);
+  }
+  sendFeed();
+}
+
+chrome.tabs.onUpdated?.addListener((tabId, change) => {
+  if (change.status === "loading" || change.url && !change.url.startsWith("https://www.pathofexile.com/trade2/")) {
+    removeFeedTab(tabId);
+  }
+});
+
+async function reconnectTradeTabs(seedExisting = false) {
+  const tabs = await chrome.tabs.query({ url: "https://www.pathofexile.com/trade2/*", status: "complete" });
+  const liveTabs = await Promise.all(tabs.filter((tab) => tab.id !== undefined).map(async (tab) => {
+    try {
+      try {
+        const status = await chrome.tabs.sendMessage(tab.id, { type: "status" });
+        if (typeof status?.live === "boolean") {
+          if (seedExisting && status.enabled) await chrome.tabs.sendMessage(tab.id, { type: "feed-seed" });
+          return status.live && status.enabled;
+        }
+      } catch {
+        // Tabs open during an extension reload have no current content script.
+      }
+      const target = { tabId: tab.id };
+      await chrome.scripting.executeScript({ target, files: ["overlay-bridge.js", "settings.js", "content.js"] });
+      await chrome.scripting.executeScript({ target, world: "MAIN", files: ["trade-response.js"] });
+      await chrome.scripting.insertCSS({ target, files: ["trade-focus.css"] });
+      const { live, enabled } = await chrome.tabs.sendMessage(tab.id, { type: "status" });
+      if (live && enabled) await chrome.tabs.sendMessage(tab.id, { type: "feed-seed" });
+      return live && enabled;
+    } catch (error) {
+      if (chrome.runtime.id) console.debug("PoE2 Live Travel: could not reconnect to a trade tab.", error);
+    }
+  }));
+  return liveTabs.filter(Boolean).length;
+}
+
+for (const event of [chrome.runtime.onInstalled, chrome.runtime.onStartup]) {
+  event?.addListener(() => reconnectTradeTabs().catch(() => {}));
+}
+
+function getOverlayPort() {
+  if (overlayPort) return overlayPort;
+  const port = chrome.runtime.connectNative(overlayHost);
+  overlayPort = port;
+  port.onMessage.addListener((result) => {
+    if (result.kind === "mark" && result.startedAt === lastOverlayRequest) {
+      recordOverlay(result.delivered
+        ? "The overlay received the listing coordinates."
+        : "The overlay rejected the coordinates. Check the connection and grid calibration.");
+    } else if (result.kind === "feed") {
+      feedSending = false;
+      if (feedDirty) sendFeed();
+    } else if (result.kind === "open-listing") {
+      enqueue(() => openFromFeed(result.listing));
+    } else if (result.kind === "overlay-action" && port === overlayPort) {
+      handleOverlayAction(port, result.action);
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    if (overlayPort !== port) return;
+    overlayPort = null;
+    feedSending = false;
+    if (chrome.runtime.lastError) recordOverlay("The browser lost its connection to the overlay.");
+  });
+  return port;
+}
+
+function sendFeed() {
+  feedDirty = true;
+  if (feedSending) return;
+  const cutoff = Date.now() - 60000;
+  const tabs = Array.from(feedTabs.values()).sort((a, b) => a.tabId - b.tabId).slice(0, 100);
+  const included = new Set(tabs.map(({ tabId }) => tabId));
+  const listings = Array.from(feedEntries.values())
+    .filter(({ tabId, foundAt, state }) => included.has(tabId) && foundAt >= cutoff && state !== "gone")
+    .sort((a, b) => b.foundAt - a.foundAt).slice(0, 40);
+  try {
+    const browser = globalThis.navigator?.userAgent?.includes("Edg/") ? "msedge" : "chrome";
+    getOverlayPort().postMessage({ kind: "feed", tabs, listings, browser, settings: overlaySettings });
+    feedSending = true;
+    feedDirty = false;
+  } catch {
+    overlayPort = null;
+  }
+}
+
+// Republish active tabs when the companion starts after the extension.
+globalThis.setInterval?.(() => { if (feedTabs.size || feedDirty) sendFeed(); }, 5000);
+
+function queueFeed(entry) {
+  const key = `${entry.tabId}:${entry.id}`;
+  feedEntries.set(key, entry);
+  while (feedEntries.size > 120) feedEntries.delete(feedEntries.keys().next().value);
+}
+
+function changeFeedState(tabId, id, state) {
+  const entry = feedEntries.get(`${tabId}:${id}`);
+  if (entry && entry.state !== state) queueFeed({ ...entry, state });
+}
+
+async function handleOverlayAction(port, action) {
+  if (typeof action?.requestId !== "string") return;
+  let error;
+  try { await applyOverlayAction(action); }
+  catch (failure) { error = failure.message || "Could not apply the setting."; }
+  try { port.postMessage({ kind: "control-result", requestId: action.requestId, error }); }
+  catch { /* The companion can reconnect and read the current state. */ }
+}
+
+async function applyOverlayAction(action) {
+  if (action.type === "pause") {
+    if (![0, 25, 50, 120].includes(action.minutes)) throw new Error("Invalid pause duration.");
+    await chrome.storage.local.set({ pauseUntil: action.minutes ? Date.now() + action.minutes * 60000 : 0 });
+    return;
+  }
+  if (action.type === "delays") {
+    const { delays } = action;
+    if (!delays || !validDelayRange(delays) || !validCooldown(delays.cooldownSeconds)) {
+      throw new Error("Check the delay range and cooldown.");
+    }
+    await chrome.storage.local.set({ delays });
+    return;
+  }
+  const tab = feedTabs.get(action.tabId);
+  if (!tab || tab.search !== action.search) throw new Error("This trade tab has changed or closed.");
+  if (action.type === "clear-tab") {
+    const cutoff = { search: tab.search, at: Date.now() };
+    clearedTabs.set(tab.tabId, cutoff);
+    for (const [key, entry] of feedEntries) {
+      if (entry.tabId === tab.tabId) feedEntries.delete(key);
+    }
+    sendFeed();
+    await chrome.storage.session.set({ [clearPrefix + tab.tabId]: cutoff });
+  } else if (action.type === "live-search") {
+    const result = await chrome.tabs.sendMessage(tab.tabId,
+      { type: "set-live-search", search: tab.search, live: action.live === true });
+    if (!result?.ok) throw new Error("Live Search could not change. Check the trade page.");
+  } else if (action.type === "tab-config") {
+    const config = await getTabConfig(tab.tabId);
+    const { enabled = config.enabled, autoClick = config.autoClick, feedName = config.feedName } = action;
+    const result = await chrome.tabs.sendMessage(tab.tabId,
+      { type: "configure-tab", search: tab.search, enabled, autoClick, feedName });
+    if (!result || result.error) throw new Error("Could not save this trade tab's settings.");
+  } else {
+    throw new Error("Unknown overlay action.");
+  }
+}
+
+async function openFromFeed(listing) {
+  if (!listing) return;
+  const entry = feedEntries.get(`${listing.tabId}:${listing.id}`);
+  if (!feedTabs.get(listing.tabId)?.live || !entry || ["gone", "loading"].includes(entry.state)
+      || entry.foundAt !== listing.foundAt
+      || Date.now() - entry.foundAt > 60000) return;
+  const request = { id: entry.id, foundAt: entry.foundAt, manual: true };
+  try {
+    if (!await chrome.tabs.sendMessage(entry.tabId, { ...request, type: "listing-ready" })) {
+      changeFeedState(entry.tabId, entry.id, "gone");
+      sendFeed();
+      return;
+    }
+    holdListing(entry.tabId, entry.id, Date.now() + 20000);
+    const tab = await chrome.tabs.update(entry.tabId, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true });
+    if (await chrome.tabs.sendMessage(entry.tabId, { ...request, type: "show-listing" })) return;
+  } catch {
+    // The tab or listing may have closed between validation and activation.
+  }
+  changeFeedState(entry.tabId, entry.id, "gone");
+  sendFeed();
+}
+
+chrome.commands?.onCommand.addListener(async (command) => {
+  if (command !== "focus-travel-button") return;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (tab?.id !== undefined) await chrome.tabs.sendMessage(tab.id, { type: "focus-travel-button" });
+  } catch {
+    // The active tab may not be a trade page.
+  }
+});
+
+function recordOverlay(state) {
+  chrome.storage.session.set({ overlayDelivery: state }).catch(() => {});
+}
+
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (sender.tab && sender.frameId === 0) {
+    const tabId = sender.tab.id;
+    if (message.type === "feed-tab") {
+      if (message.available === false || message.available !== true && !message.enabled) {
+        removeFeedTab(tabId);
+        return;
+      }
+      if (typeof message.search !== "string") return;
+      const { search, live } = message;
+      const previous = feedTabs.get(tabId);
+      const tab = {
+        tabId, search, live: live === true, enabled: message.enabled === true, autoClick: message.autoClick === true,
+        canLive: message.canLive === true, feedName: typeof message.feedName === "string" ? message.feedName.slice(0, 64) : "",
+        title: typeof message.title === "string" ? message.title.slice(0, 64) : "",
+        filters: typeof message.filters === "string" ? message.filters.slice(0, 600) : "",
+      };
+      if (JSON.stringify(previous) === JSON.stringify(tab)) return;
+      if (previous?.search !== search || !live || !tab.enabled) {
+        for (const [key, entry] of feedEntries) {
+          if (entry.tabId === tabId) feedEntries.delete(key);
+        }
+      }
+      feedTabs.set(tabId, tab);
+      chrome.runtime.sendMessage?.({ type: "trade-tab-status", tab })?.catch(() => {});
+      sendFeed();
+    } else if (message.type === "feed-listed" && feedTabs.get(tabId)?.live && feedTabs.get(tabId).enabled
+        && Array.isArray(message.listings)) {
+      const cleared = clearedTabs.get(tabId);
+      for (const entry of message.listings.slice(0, 40)) {
+        if (typeof entry?.id !== "string" || !/^[a-f0-9]{64}$/i.test(entry.id)
+            || !Number.isFinite(entry.foundAt) || typeof entry.name !== "string") continue;
+        if (cleared?.search === feedTabs.get(tabId).search
+            && (entry.foundAt <= cleared.at || entry.seeded || entry.state === "visible")) continue;
+        const key = `${tabId}:${entry.id}`;
+        const previous = feedEntries.get(key);
+        queueFeed({
+          tabId, id: entry.id, foundAt: entry.foundAt, name: entry.name.slice(0, 160),
+          price: typeof entry.price === "string" ? entry.price.slice(0, 60) : "",
+          fee: typeof entry.fee === "string" ? entry.fee.slice(0, 25) : undefined,
+          card: entry.card,
+          seeded: entry.seeded === true || entry.state === "visible",
+          stats: typeof entry.stats === "string" ? entry.stats.slice(0, 180) : undefined,
+          state: previous?.foundAt === entry.foundAt && ["gone", "demand", "visible"].includes(previous.state)
+            ? previous.state : ["demand", "visible", "loading"].includes(entry.state) ? entry.state : "ready",
+        });
+      }
+      sendFeed();
+    } else if (message.type === "feed-gone" && Array.isArray(message.ids)) {
+      for (const id of message.ids.slice(0, 120)) changeFeedState(tabId, id, "gone");
+      sendFeed();
+    } else if (message.type === "feed-status" && ["demand", "gone"].includes(message.state)) {
+      changeFeedState(tabId, message.id, message.state);
+      sendFeed();
+    } else if (message.type === "hold-listing" && Number.isFinite(message.until)) {
+      holdListing(tabId, message.id, message.until);
+    } else if (message.type === "release-listing" && listingHold?.tabId === tabId
+        && listingHold.id === message.id) {
+      releaseListingHold(listingHold);
+    }
+  }
+  if ((message.type === "overlay-mark" || message.type === "overlay-clear")
+      && sender.tab && sender.frameId === 0) {
+    if (message.startedAt < lastOverlayRequest) return;
+    lastOverlayRequest = message.startedAt;
+    try {
+      if (message.type === "overlay-clear") {
+        recordOverlay("The loaded listing data has no grid coordinates.");
+        overlayPort?.postMessage({ kind: "clear", startedAt: message.startedAt });
+      } else {
+        const { x, y, w, h, startedAt } = message;
+        recordOverlay("Coordinates found. Waiting for the overlay.");
+        getOverlayPort().postMessage({ kind: "mark", x, y, w, h, startedAt });
+      }
+    } catch {
+      overlayPort = null;
+      recordOverlay("Could not send coordinates to the overlay.");
+    }
+    return;
+  }
+  if (message.type !== "new-listing" || !sender.tab || sender.frameId !== 0
+      || typeof message.id !== "string" || !Number.isFinite(message.foundAt)) return;
+
+  if (!incoming || message.foundAt >= incoming.foundAt) {
+    incoming = { tabId: sender.tab.id, id: message.id, foundAt: message.foundAt };
+  }
+  if (switchTimer !== null) return;
+  switchTimer = setTimeout(() => {
+    const candidate = incoming;
+    incoming = null;
+    switchTimer = null;
+    enqueue(async () => {
+      if (!await mayShow(candidate)) return;
+      candidate.receivedWhileFocused = (await chrome.windows.getLastFocused()).focused;
+      const { latestListing } = await chrome.storage.session.get("latestListing");
+      if (latestListing && candidate.foundAt < latestListing.foundAt) return;
+      await chrome.storage.session.set({ latestListing: candidate });
+      await showIfFocused(candidate);
+    });
+  }, 75);
+});
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (sender.tab && sender.frameId === 0) {
+    const tabId = sender.tab.id;
+    if (message.type === "get-tab-config") {
+      getTabConfig(tabId).then(reply).catch(() => reply(defaultTabConfig));
+      return true;
+    }
+    if (message.type === "save-tab-config") {
+      const config = {
+        enabled: message.enabled === true,
+        autoClick: message.enabled === true && message.autoClick === true,
+        feedName: typeof message.feedName === "string" ? message.feedName.trim().slice(0, 64) : "",
+      };
+      chrome.storage.session.set({ [configKey(tabId)]: config }).then(() => reply(config))
+        .catch(() => reply({ error: true }));
+      return true;
+    }
+    if (message.type === "can-auto-click") {
+      Promise.all([getTabConfig(tabId), chrome.tabs.get(tabId), chrome.windows.get(sender.tab.windowId)])
+        .then(([config, tab, window]) => reply(config.enabled && config.autoClick && tab.active
+          && tab.windowId === window.id && window.focused))
+        .catch(() => reply(false));
+      return true;
+    }
+  }
+  if (message.type === "reconnect-trade-tabs" && !sender.tab) {
+    reconnectTradeTabs(true).then((count) => reply({ count })).catch(() => reply({ error: true }));
+    return true;
+  }
+  if ((message.type !== "overlay-test" && message.type !== "overlay-demo") || sender.tab) return;
+  const command = message.type === "overlay-demo"
+    ? { kind: "mark", x: 4, y: 8, w: 1, h: 4, startedAt: Date.now() }
+    : { kind: "ping" };
+  chrome.runtime.sendNativeMessage(overlayHost, command, (result) => {
+    const error = chrome.runtime.lastError;
+    reply({
+      connected: !error && result?.ok === true,
+      calibrated: result?.calibrated === true,
+      delivered: result?.delivered === true,
+    });
+  });
+  return true;
+});
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+  enqueue(resumeLatest);
+});
+
+function enqueue(task) {
+  work = work.then(task).catch((error) => console.warn("PoE2 Live Travel: could not show listing.", error));
+}
+
+async function mayShow(candidate) {
+  const { pauseUntil } = await chrome.storage.local.get({ pauseUntil: 0 });
+  return Date.now() >= pauseUntil && candidate.foundAt >= pauseUntil;
+}
+
+function holdingListing() {
+  return listingHold && Date.now() < listingHold.until;
+}
+
+function holdListing(tabId, id, until) {
+  if (holdTimer !== null) clearTimeout(holdTimer);
+  const hold = { tabId, id, until: Math.min(until, Date.now() + 20000) };
+  listingHold = hold;
+  holdTimer = setTimeout(() => releaseListingHold(hold), Math.max(0, hold.until - Date.now()));
+}
+
+function releaseListingHold(hold) {
+  if (listingHold !== hold) return;
+  clearTimeout(holdTimer);
+  holdTimer = null;
+  listingHold = null;
+  enqueue(() => resumeLatest(false));
+}
+
+async function resumeLatest(allowAutoClick = true) {
+  const { latestListing } = await chrome.storage.session.get("latestListing");
+  if (latestListing) await showIfFocused(latestListing, allowAutoClick);
+}
+
+async function showIfFocused(candidate, allowAutoClick = true) {
+  if (holdingListing() || candidate.shown || Date.now() - candidate.foundAt > 60000) return;
+  if (!await mayShow(candidate)) return;
+  let browserWindow = await chrome.windows.getLastFocused();
+  if (!browserWindow.focused) return;
+
+  try {
+    const request = { id: candidate.id, foundAt: candidate.foundAt };
+    const ready = await chrome.tabs.sendMessage(candidate.tabId, { ...request, type: "listing-ready" });
+    if (!ready || (incoming && incoming.foundAt >= candidate.foundAt)) return;
+
+    browserWindow = await chrome.windows.getLastFocused();
+    if (!browserWindow.focused || !await mayShow(candidate) || holdingListing()) return;
+    const tab = await chrome.tabs.update(candidate.tabId, { active: true });
+    if (!tab) return;
+    if (tab.windowId !== browserWindow.id) {
+      const current = await chrome.windows.getLastFocused();
+      if (!current.focused || !await mayShow(candidate) || holdingListing()) return;
+      await chrome.windows.update(tab.windowId, { focused: true });
+    }
+
+    if (!await mayShow(candidate) || holdingListing()) return;
+    const shown = await chrome.tabs.sendMessage(candidate.tabId, {
+      ...request, type: "show-listing", autoEligible: allowAutoClick && candidate.receivedWhileFocused === true,
+    });
+    if (shown) await chrome.storage.session.set({ latestListing: { ...candidate, shown: true } });
+  } catch {
+    // The target may have closed or navigated before the switch.
+  }
+}

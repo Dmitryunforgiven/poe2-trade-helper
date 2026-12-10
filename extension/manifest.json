@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "PoE2 Live Travel",
+  "version": "1.13.6",
+  "description": "See fresh Path of Exile 2 listings and focus Travel to Hideout.",
+  "permissions": ["storage", "nativeMessaging", "scripting"],
+  "host_permissions": ["https://www.pathofexile.com/*"],
+  "background": { "service_worker": "background.js" },
+  "commands": {
+    "focus-travel-button": {
+      "description": "Focus Travel to Hideout"
+    }
+  },
+  "action": {
+    "default_title": "PoE2 Live Travel",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.pathofexile.com/trade2/*"],
+      "js": ["overlay-bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.pathofexile.com/trade2/*"],
+      "js": ["trade-response.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.pathofexile.com/trade2/*"],
+      "js": ["settings.js", "content.js"],
+      "css": ["trade-focus.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

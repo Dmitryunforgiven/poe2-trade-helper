@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PoE2 Live Travel</title>
+  <link rel="stylesheet" href="popup.css">
+  <script defer src="settings.js"></script>
+  <script defer src="popup.js"></script>
+</head>
+<body>
+  <h1>PoE2 Live Travel</h1>
+  <section class="pause-card" aria-labelledby="pause-title">
+    <div class="pause-header">
+      <div>
+        <h2 id="pause-title">Do not disturb</h2>
+        <p id="pause-status" role="status">Pause automation across all tabs</p>
+      </div>
+      <output id="pause-time" aria-label="Time remaining" aria-live="off" hidden></output>
+    </div>
+    <div class="pause-buttons">
+      <button type="button" data-pause-minutes="25">25 min</button>
+      <button type="button" data-pause-minutes="50">50 min</button>
+      <button type="button" data-pause-minutes="120">2 hr</button>
+      <button id="pause-cancel" type="button" hidden>Resume</button>
+    </div>
+    <p id="pause-error" role="status"></p>
+  </section>
+  <p id="tab-status" role="status">Checking tab…</p>
+  <label class="autoclick-option">
+    <input id="enable-tab" type="checkbox" disabled>
+    Enable on this tab
+  </label>
+  <label class="autoclick-option">
+    <input id="toggle" type="checkbox" disabled>
+    Auto-click on this tab
+  </label>
+  <form id="feed-name-form">
+    <label>Listings group name <input id="feed-name" type="text" maxlength="64" placeholder="Use search name" disabled></label>
+    <button id="save-feed-name" type="submit" disabled>Save name</button>
+  </form>
+  <details id="autoclick-settings">
+    <summary>Auto-click settings</summary>
+    <form id="settings">
+      <fieldset id="fields" aria-label="Delay and interval" disabled>
+        <div class="range">
+          <label>From, ms <input id="minimum" type="number" min="0" max="60000" step="1" required></label>
+          <label>To, ms <input id="maximum" type="number" min="0" max="60000" step="1" required></label>
+        </div>
+        <p class="hint">Set equal values for a fixed delay, or a range for a random delay.</p>
+        <label>Minimum time between clicks, seconds
+          <input id="cooldown" type="number" min="0" max="3600" step="1" required>
+        </label>
+        <p class="hint">The next listing waits until the interval ends. Set 0 for no limit.</p>
+        <button type="submit">Save</button>
+      </fieldset>
+      <p id="save-status" role="status"></p>
+    </form>
+  </details>
+  <p id="focus-shortcut" class="hint">Assign a key to Focus Travel to Hideout in the browser’s extension shortcuts.</p>
+  <button id="reconnect-tabs" type="button">Reconnect trade tabs</button>
+  <p id="reconnect-status" role="status" hidden></p>
+  <button id="overlay-test" type="button">Check overlay connection</button>
+  <button id="overlay-demo" type="button">Send test highlight</button>
+  <p id="overlay-status" role="status"></p>
+  <p id="overlay-delivery" class="hint" role="status"></p>
+</body>
+</html>
