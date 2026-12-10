@@ -306,6 +306,7 @@ async function test() {
   document.visibilityState = "hidden";
   const background = listing("background-candidate");
   background.button.disabled = true;
+  background.button.getClientRects = () => focused ? [{}] : [];
   rows.unshift(background);
   observe();
   assert.equal(notices.length, 0);
@@ -318,12 +319,14 @@ async function test() {
   assert.equal(notice.id, "background-candidate");
   assert.equal(notice.foundAt, foundAt);
   assert.equal(timers.size, 0);
-  assert.equal(message("listing-ready", undefined, notice), true);
-  assert.equal(message("show-listing", undefined, { id: notice.id, foundAt: notice.foundAt }), true);
+  assert.equal(message("listing-ready", undefined, { ...notice, backgroundSelection: true }), true);
+  assert.equal(message("show-listing", undefined, { ...notice, backgroundSelection: true }), true);
   assert.equal(background.scrolls, 1);
   assert.equal(background.button.focuses, 0);
   focused = true;
   document.visibilityState = "visible";
+  events.get("focus")();
+  assert.equal(document.activeElement, background.button);
   const searchField = { closest() { return this; } };
   document.activeElement = searchField;
   assert.equal(message("show-listing", undefined, notice), true);
@@ -675,7 +678,7 @@ async function checkPopupWithoutCommands() {
 
 async function checkAutoSwitch() {
   const switches = [];
-  const session = {};
+  const session = Object.fromEntries([1, 2, 3].map((id) => [`trade-tab:${id}`, { enabled: true, autoClick: true }]));
   const profile = { pauseUntil: 0 };
   let browserFocused = false;
   const listeners = [];
@@ -709,7 +712,7 @@ async function checkAutoSwitch() {
       },
       onChanged: { addListener(callback) { storageChanged = callback; } },
       session: {
-        async get() { return { ...session }; },
+        async get(defaults) { return { ...defaults, ...session }; },
         async set(values) { Object.assign(session, values); },
       },
     },
@@ -889,6 +892,19 @@ async function checkAutoSwitch() {
   onListing({ type: "feed-gone", ids: ["c".repeat(64)] }, sender);
   nativeMessage({ kind: "feed" });
   assert.deepEqual(Array.from(nativePackets.at(-1).listings, ({ tabId }) => tabId), [10]);
+
+  profile.pauseUntil = 0;
+  session["trade-tab:10"] = { enabled: true, autoClick: false };
+  for (const focused of [false, true]) {
+    browserFocused = focused;
+    const before = switches.length;
+    const id = focused ? "manual-browser-focused" : "manual-game-focused";
+    onListing({ type: "new-listing", id, foundAt: ++now }, otherSender);
+    fireTimer();
+    await vm.runInContext("work", workerContext);
+    assert.deepEqual(switches.slice(before), [[10, "listing-ready", id], [10, true], [10, "show-listing", id]]);
+    assert.equal(automaticClickEligible, false);
+  }
 }
 
 test().catch((error) => {

@@ -346,11 +346,14 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     switchTimer = null;
     enqueue(async () => {
       if (!await mayShow(candidate)) return;
-      if (!candidate.shown) candidate.receivedWhileFocused = (await chrome.windows.getLastFocused()).focused;
+      const config = await getTabConfig(candidate.tabId);
+      if (!config.enabled) return;
+      if (!candidate.shown && config.autoClick)
+        candidate.receivedWhileFocused = (await chrome.windows.getLastFocused()).focused;
       const { latestListing } = await chrome.storage.session.get("latestListing");
       if (latestListing && candidate.foundAt < latestListing.foundAt) return;
       await chrome.storage.session.set({ latestListing: candidate });
-      await showIfFocused(candidate);
+      await showLatestListing(candidate);
     });
   }, 75);
 });
@@ -434,25 +437,29 @@ function releaseListingHold(hold) {
 
 async function resumeLatest(allowAutoClick = true) {
   const { latestListing } = await chrome.storage.session.get("latestListing");
-  if (latestListing) await showIfFocused(latestListing, allowAutoClick);
+  if (latestListing) await showLatestListing(latestListing, allowAutoClick);
 }
 
-async function showIfFocused(candidate, allowAutoClick = true) {
+async function showLatestListing(candidate, allowAutoClick = true) {
   if (holdingListing() || candidate.shown || Date.now() - candidate.foundAt > 60000) return;
   if (!await mayShow(candidate)) return;
-  let browserWindow = await chrome.windows.getLastFocused();
-  if (!browserWindow.focused) return;
 
   try {
-    const request = { id: candidate.id, foundAt: candidate.foundAt };
+    const config = await getTabConfig(candidate.tabId);
+    if (!config.enabled) return;
+    let browserWindow = config.autoClick ? await chrome.windows.getLastFocused() : null;
+    if (config.autoClick && !browserWindow.focused) return;
+    const request = { id: candidate.id, foundAt: candidate.foundAt, backgroundSelection: !config.autoClick };
     const ready = await chrome.tabs.sendMessage(candidate.tabId, { ...request, type: "listing-ready" });
     if (!ready || (incoming && incoming.foundAt >= candidate.foundAt)) return;
 
-    browserWindow = await chrome.windows.getLastFocused();
-    if (!browserWindow.focused || !await mayShow(candidate) || holdingListing()) return;
+    const currentConfig = await getTabConfig(candidate.tabId);
+    if (!currentConfig.enabled || currentConfig.autoClick !== config.autoClick) return;
+    if (browserWindow) browserWindow = await chrome.windows.getLastFocused();
+    if (browserWindow?.focused === false || !await mayShow(candidate) || holdingListing()) return;
     const tab = await chrome.tabs.update(candidate.tabId, { active: true });
     if (!tab) return;
-    if (tab.windowId !== browserWindow.id) {
+    if (browserWindow && tab.windowId !== browserWindow.id) {
       const current = await chrome.windows.getLastFocused();
       if (!current.focused || !await mayShow(candidate) || holdingListing()) return;
       await chrome.windows.update(tab.windowId, { focused: true });
@@ -460,7 +467,8 @@ async function showIfFocused(candidate, allowAutoClick = true) {
 
     if (!await mayShow(candidate) || holdingListing()) return;
     const shown = await chrome.tabs.sendMessage(candidate.tabId, {
-      ...request, type: "show-listing", autoEligible: allowAutoClick && candidate.receivedWhileFocused === true,
+      ...request, type: "show-listing",
+      autoEligible: config.autoClick && allowAutoClick && candidate.receivedWhileFocused === true,
     });
     if (shown) await chrome.storage.session.set({ latestListing: { ...candidate, shown: true } });
   } catch {

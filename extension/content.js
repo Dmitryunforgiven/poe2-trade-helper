@@ -270,7 +270,8 @@
         }
         checkAgain = Math.min(checkAgain, removalAt);
         if (paused && !candidate.announced) continue;
-        if (!paused && actionable && !candidate.switchReported && (getDemandButton(row) || getTravelButton(row))) {
+        if (!paused && actionable && !candidate.switchReported
+            && (!autoClick || getDemandButton(row) || getTravelButton(row))) {
           candidate.switchReported = true;
           if (!newest || candidate.foundAt > newest.foundAt) newest = { id, foundAt: candidate.foundAt };
         }
@@ -632,7 +633,8 @@
       reply(focusTravelButton(row));
     } else if (message.type === "listing-ready" || message.type === "show-listing") {
       const candidate = getCandidateRow(message, message.manual);
-      const row = candidate && (getTravelButton(candidate) || getDemandButton(candidate)) ? candidate : null;
+      const visible = message.backgroundSelection !== true;
+      const row = candidate && (getTravelButton(candidate, visible) || getDemandButton(candidate, visible)) ? candidate : null;
       if (row && message.type === "show-listing") {
         if (message.manual) {
           manualFocusUntil = Date.now() + 20000;

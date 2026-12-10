@@ -28,7 +28,7 @@ You need Windows x64, Chrome or Edge, and an account that can access PoE2 Trade.
 
 ### Automation and pause
 
-**Auto-click** is off by default. It is a per-tab setting and runs only while the matching tab and its browser window are active. Delay and cooldown apply across that browser profile. **Do not disturb** pauses automatic actions across the profile's trade tabs. Use a preset duration or select **Resume** to end the pause early. The overlay and extension popup share these settings.
+**Auto-click** is off by default. In manual mode, fresh listings can switch the active trade tab in its own browser window while you stay in the game. The travel button receives keyboard focus when you return to that browser window. Auto-click is a per-tab setting and runs only while the matching tab and its browser window are active. Delay and cooldown apply across that browser profile. **Do not disturb** pauses automatic actions across the profile's trade tabs. Use a preset duration or select **Resume** to end the pause early. The overlay and extension popup share these settings.
 
 Review the site's terms before enabling automation. [Grinding Gear Games Terms of Use](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy)
 
