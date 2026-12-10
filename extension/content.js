@@ -133,10 +133,14 @@
       return;
     }
     const button = getDemandButton(row);
-    if (!button) return;
+    if (!button) {
+      if (waiting.button && getTravelButton(row, false)) endConfirmation();
+      return;
+    }
     const focused = document.activeElement;
     if (isForeground() && waiting.focusedButton !== button && (!focused || focused === document.body
-        || focused === waiting.original || focused === waiting.button || row.contains(focused))) {
+        || focused === waiting.original || focused === waiting.button || focused === waiting.replacedFocus
+        || row.contains(focused))) {
       button.setAttribute("data-poe2-demand-focus", "");
       button.focus({ preventScroll: true });
       if (document.activeElement === button) waiting.focusedButton = button;
@@ -261,6 +265,7 @@
         if (isUnavailable(row) || removalAt <= now) {
           candidate.gone = true;
           if (candidate.announced) gone.push(id);
+          if (confirmation?.id === id) endConfirmation();
           continue;
         }
         checkAgain = Math.min(checkAgain, removalAt);
@@ -351,13 +356,17 @@
   }
 
   function focusFreshListing(request) {
-    if (autoClick || !isForeground() || isEditing() || currentConfirmation()) return false;
+    if (autoClick || !isForeground() || isEditing()) return false;
+    const waiting = currentConfirmation();
+    if (waiting?.button) return false;
     const row = getCandidateRow(request);
     if (!row) return false;
     shownListing = { id: request.id, path: location.pathname };
     pendingFocus = null;
     row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    return focusTravelButton(row);
+    const focused = focusTravelButton(row);
+    if (focused && waiting) waiting.replacedFocus = document.activeElement;
+    return focused;
   }
 
   function focusAfterActivation() {

@@ -418,8 +418,14 @@ async function test() {
   assert.equal(keyEvent({ repeat: true }), true);
   assert.equal(keyed.button.clicks, 1);
   assert.equal(keyEvent({}, "keyup"), true);
+  const afterTravel = listing("newer-after-travel-with-browser-focused");
+  rows.unshift(afterTravel);
+  observe();
+  assert.equal(document.activeElement, afterTravel.button);
+  assert.equal(notices.at(-1).focusedLocally, true);
   keyed.button.textContent = "Teleport anyway?";
   observe();
+  assert.equal(document.activeElement, keyed.button);
   assert.equal(keyEvent(), true);
   assert.equal(keyed.button.clicks, 2);
   assert.equal(notices.at(-1).type, "release-listing");
