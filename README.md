@@ -1,88 +1,35 @@
 # PoE2 Trade Helper
 
-PoE2 Trade Helper combines a Chromium extension with a Windows overlay for Path of Exile 2 Live Search. It brings listings from multiple trade tabs into one feed and highlights the selected item's cell in the seller's shop.
+PoE2 Trade Helper is built to help you buy contested items in Path of Exile 2 before another buyer gets there. It takes you straight to the selected listing’s travel button in Chrome or Edge and uses the listing’s coordinates to prepare a highlight during travel. When you reach the seller’s shop, the Windows overlay shows exactly where to click to buy the item.
 
-[Download the latest Windows x64 release](https://github.com/Dmitryunforgiven/poe2-trade-helper/releases/latest)
+[Download for Windows x64](https://github.com/Dmitryunforgiven/poe2-trade-helper/releases/latest)
 
-## Install on Windows
+## Features
 
-You need Windows x64, Chrome or Edge, and an account that can access PoE2 Trade.
+- **Fast travel to the seller.** Select **Travel to Hideout** in the overlay to open the listing and focus its travel button in your browser. Click the button, press **Enter**, or bind a key for **Travel to Hideout** and **Teleport anyway?**. In the default manual mode, a fresh listing can also select its trade tab without bringing the browser window to the foreground.
+- **Shop highlight ready as you travel.** If the listing includes grid coordinates, the helper prepares the highlight as soon as you trigger travel. A red outline marks the item’s clickable area in Ange’s shop for five seconds once the game is in focus.
+- **Optional auto-click.** Enable it per tab to click the travel button automatically while that tab and its browser window are active. Set a fixed or random delay and a minimum interval between clicks. **Do not disturb** temporarily pauses automatic actions across the browser profile’s trade tabs.
+- **One feed for multiple searches.** Each enabled trade tab gets a collapsible group with a filter summary and an optional custom name. Start or stop Live Search and clear individual groups from the overlay. Move, resize, or adjust the opacity of the feed to fit your game layout.
+- **Item previews at a glance.** See the asking price, gold fee, and listing age. Hover over a listing to see the item card with artwork, properties, modifiers, and, when available, modifier tiers and weapon stats. Unavailable listings drop out of the feed, and listings expire after 60 seconds.
 
-1. Download the Windows x64 ZIP from the latest release and extract it to a permanent folder. The ZIP contains `extension`, `overlay`, and this guide.
-2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge. Turn on **Developer mode**, select **Load unpacked**, and choose the extracted `extension` folder.
-3. Copy the extension ID shown by the browser. Run `overlay/Poe2GridOverlay.exe`, paste the ID into the app, and click **Connect Chrome and Edge**. If the ID or executable path changes, repeat this step.
-4. Open a PoE2 trade search. In the extension popup, turn on **Enable on this tab**, then start **Live Search** on the trade page. Repeat this for each tab you want to monitor.
-5. In the Windows app or system tray menu, turn on **Show Recent Listings**. Use **Start Live** and **Stop Live** in the group headers to control searches from the overlay.
+## Install and start Live Search
 
-### Update
+You need Windows x64, Chrome or Edge, and access to PoE2 Trade.
 
-1. Use **Quit** in the overlay's tray menu, then extract the new release into the same folder and replace the files.
-2. Reload the extension from the browser's extensions page and launch the updated overlay.
-3. Re-enable the trade tabs you want to monitor. Per-tab settings survive ordinary trade page reloads and reset when the extension reloads. The travel key, timing, and pause settings are stored in the browser profile.
+1. Download the release ZIP and extract it to a permanent folder.
+2. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, and use **Load unpacked** to select the extracted `extension` folder. The extension appears as **PoE2 Live Travel**.
+3. Copy the extension ID shown by the browser. Run `overlay/Poe2GridOverlay.exe`, paste the ID, and click **Connect Chrome and Edge**. Repeat this step if the extension ID or executable path changes.
+4. Open a PoE2 Trade search, turn on **Enable on this tab** in the extension popup, then start **Live Search** on the trade page. Repeat for each search you want in the feed.
+5. In the Windows app or its tray menu, turn on **Show Recent Listings**.
 
-## Use the listing feed
+To update, quit the overlay from its tray menu, extract the new release over the existing files, reload the browser extension, and reopen the overlay. Enable the trade tabs again after reloading the extension.
 
-- Each enabled tab has its own collapsible group with a filter summary. Use **Settings** or the extension popup to give similar searches distinct names. **Clear tab** clears that group's current listings while its search continues running.
-- Each row shows the price, gold fee, and age. Hover anywhere on a row to see the item card with artwork, properties, modifiers, and weapon metrics when available. Modifier tiers appear next to their stats, including combined tiers such as **P2 + P3**.
-- Listings appear as soon as the extension receives their data. **Travel to Hideout** becomes available when the site enables its action. The feed removes unavailable listings and expires entries after 60 seconds.
-- Drag the feed by its title and resize it from the bottom-right corner. Right-click the list to adjust opacity. Drag the **Settings** window by its title.
+## Set up the shop highlight
 
-### Manual travel and keyboard shortcuts
+1. Open Ange’s shop grid with PoE2 in windowed or borderless mode.
+2. In the Windows app, click **Calibrate grid**. Align and resize the frame to match the shop grid (12 × 12 by default), then click **Save grid**.
+3. Click **Test highlight** and switch back to the game. Recalibrate if you change the game resolution, UI scale, or grid size.
 
-Manual mode is the default. A fresh listing can activate its trade tab in the background while you keep playing. The browser window stays in its current position. When you return to that window, the extension focuses **Travel to Hideout**. You can also select **Travel to Hideout** on a row in the overlay to open its listing in Chrome or Edge for review.
+If listings stop appearing, use **Reconnect trade tabs** and **Check overlay connection** in the extension popup.
 
-Click the focused website button or press **Enter** to travel. To add a single-key shortcut, open the extension popup, choose **Travel key → Set key**, and press your preferred key. The shortcut works on **Travel to Hideout** and **Teleport anyway?** when the respective button is focused in the active trade tab. Use **Clear** to remove the custom key.
-
-### Automation and pause
-
-**Auto-click** is a per-tab setting and runs only while the matching tab and its browser window are active. The delay range and cooldown apply across that browser profile. **Do not disturb** pauses automatic actions across the profile's trade tabs. Use a preset duration or select **Resume** to end the pause early. The overlay and extension popup share the timing and pause settings.
-
-Review the site's terms before enabling automation. [Grinding Gear Games Terms of Use](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy)
-
-## Calibrate the shop highlight
-
-1. Run PoE2 in windowed or borderless mode and open Ange's shop grid. The default grid size is **12 × 12**.
-2. In the Windows app, click **Calibrate grid**. Drag the calibration frame by its toolbar and resize it until the lines match the shop grid. Click **Save grid**.
-3. Click **Test highlight** and switch back to the game. With the default grid, the test frame covers the fifth column and the bottom four rows.
-
-When the trade response includes shop coordinates, a bright red frame marks the cell for five seconds from its first appearance over the focused game. Recalibrate after changing the game resolution, UI scale, or grid size.
-
-## Troubleshooting
-
-| What you see | What to check |
-| --- | --- |
-| No overlay window | Turn on **Show Recent Listings** in the app or the tray menu. |
-| The overlay is open and the feed is empty | Enable the extension on a trade tab and start **Live Search**. Use **Reconnect trade tabs** in the extension popup to reattach open tabs. |
-| The browser cannot connect to the overlay | Keep the Windows app running, register the current extension ID and executable path, then use **Check overlay connection** in the popup. |
-| The travel key has no effect | Return to the active trade tab and focus **Travel to Hideout** or **Teleport anyway?**. Then press the key shown under **Travel key** in the extension popup. |
-| The highlight is in the wrong cell | Check the grid size and run **Calibrate grid** again. |
-
-## Build and test from source
-
-Requirements are Windows x64, the .NET 9 SDK, and Node.js 22 or later. Load the repository's `extension` directory as an unpacked extension for browser development.
-
-```powershell
-dotnet publish overlay/Poe2GridOverlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -o dist/overlay
-node tests/check-live-travel.cjs
-node tests/check-overlay.cjs
-```
-
-The Windows app and extension exchange listing data locally through Native Messaging. The extension reads listing data already loaded by the trade page. Item art for the hover card comes from the trade site's image servers.
-
-### Publish a release
-
-Update both `extension/manifest.json` and `overlay/Poe2GridOverlay.csproj`. Commit the changes, build and test that commit using the commands above, then package the extension, executable, and README at the ZIP root. Push the commit and its version tag before creating the release.
-
-```powershell
-$version = (Get-Content extension/manifest.json -Raw | ConvertFrom-Json).version
-$stage = "dist/release-v$version"
-$asset = "dist/poe2-trade-helper-v$version-windows-x64.zip"
-New-Item -ItemType Directory -Force "$stage/extension", "$stage/overlay" | Out-Null
-Copy-Item extension/* "$stage/extension" -Force
-Copy-Item dist/overlay/Poe2GridOverlay.exe "$stage/overlay" -Force
-Copy-Item README.md $stage -Force
-Compress-Archive -Path "$stage/extension", "$stage/overlay", "$stage/README.md" -DestinationPath $asset -Force
-git tag -a "v$version" -m "PoE2 Trade Helper v$version"
-git push origin main "refs/tags/v$version"
-gh release create "v$version" $asset --verify-tag --latest --title "PoE2 Trade Helper v$version"
-```
+Before enabling auto-click, review the [Grinding Gear Games Terms of Use](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy).
