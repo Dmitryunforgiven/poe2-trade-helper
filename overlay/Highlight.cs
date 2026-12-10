@@ -97,9 +97,9 @@ internal sealed class Highlight : IDisposable
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            using var shadow = new Pen(Color.FromArgb(22, 27, 24), 6);
-            using var edge = new Pen(Color.FromArgb(102, 255, 139), 3);
-            var rect = new Rectangle(3, 3, ClientSize.Width - 7, ClientSize.Height - 7);
+            using var shadow = new Pen(Color.FromArgb(48, 5, 10), 8);
+            using var edge = new Pen(Color.FromArgb(255, 28, 38), 4);
+            var rect = new Rectangle(4, 4, ClientSize.Width - 9, ClientSize.Height - 9);
             e.Graphics.DrawRectangle(shadow, rect);
             e.Graphics.DrawRectangle(edge, rect);
         }

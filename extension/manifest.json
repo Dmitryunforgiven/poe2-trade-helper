@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PoE2 Live Travel",
-  "version": "1.13.9",
+  "version": "1.13.10",
   "description": "See fresh Path of Exile 2 listings and focus Travel to Hideout.",
   "permissions": ["storage", "nativeMessaging", "scripting"],
   "host_permissions": ["https://www.pathofexile.com/*"],

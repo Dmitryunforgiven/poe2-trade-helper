@@ -38,7 +38,7 @@ Review the site's terms before enabling automation. [Grinding Gear Games Terms o
 2. In the Windows app, click **Calibrate grid**. Drag the calibration frame by its toolbar and resize it until the lines match the shop grid. Click **Save grid**.
 3. Click **Test highlight** and switch back to the game. With the default grid, the test frame covers the fifth column and the bottom four rows.
 
-When the trade response includes shop coordinates, the highlight stays visible for five seconds from its first appearance over the focused game. Recalibrate after changing the game resolution, UI scale, or grid size.
+When the trade response includes shop coordinates, a bright red frame marks the cell for five seconds from its first appearance over the focused game. Recalibrate after changing the game resolution, UI scale, or grid size.
 
 ## Troubleshooting
 
