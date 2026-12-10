@@ -379,6 +379,16 @@ async function test() {
   assert.equal(unfocusedBrowser.button.clicks, 0);
   windowFocused = true;
   await configure(true);
+  const firstInTab = listing("first-in-the-active-tab");
+  rows.unshift(firstInTab);
+  observe();
+  assert.equal(document.activeElement, firstInTab.button);
+  assert.equal(notices.at(-1).focusedLocally, true);
+  const newerInTab = listing("newer-in-the-active-tab");
+  rows.unshift(newerInTab);
+  observe();
+  assert.equal(document.activeElement, newerInTab.button);
+  assert.equal(notices.at(-1).focusedLocally, true);
   const keyed = listing("single-key-travel");
   rows.unshift(keyed);
   observe();
@@ -419,7 +429,7 @@ async function test() {
   const demanded = listing("manual-in-demand");
   rows.unshift(demanded);
   observe();
-  demanded.button.focus();
+  assert.equal(document.activeElement, demanded.button);
   events.get("click")({ isTrusted: true, target: demanded.button });
   assert.equal(notices.at(-1).type, "hold-listing");
   demanded.button.textContent = "Teleport anyway?";
@@ -747,6 +757,13 @@ async function checkAutoSwitch() {
 
   onFocus(7);
   await vm.runInContext("work", workerContext);
+  assert.equal(switches.length, 4);
+
+  onListing({ type: "new-listing", id: "local", foundAt: ++now, focusedLocally: true },
+    { tab: { id: 2 }, frameId: 0 });
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.equal(session.latestListing.id, "local");
   assert.equal(switches.length, 4);
 
   now++;

@@ -2,11 +2,14 @@ namespace Poe2GridOverlay;
 
 internal sealed class Highlight : IDisposable
 {
+    private const int WaitForGameMs = 30000;
+    private const int VisibleMs = 5000;
     private readonly Frame frame = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 30 };
     private Calibration? calibration;
     private Cell? target;
     private long expires;
+    private long waitUntil;
     private bool mismatch;
     public event Action<string>? StatusChanged;
 
@@ -17,7 +20,8 @@ internal sealed class Highlight : IDisposable
         calibration = LocalFiles.ReadCalibration();
         target = cell;
         mismatch = false;
-        expires = startedAt + 30000;
+        expires = 0;
+        waitUntil = startedAt + WaitForGameMs;
         timer.Start();
         Render();
     }
@@ -31,7 +35,8 @@ internal sealed class Highlight : IDisposable
 
     private void Render()
     {
-        if (target is null || calibration is null || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= expires)
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (target is null || calibration is null || now >= (expires == 0 ? waitUntil : expires))
         {
             Clear();
             return;
@@ -49,6 +54,7 @@ internal sealed class Highlight : IDisposable
             }
             return;
         }
+        if (expires == 0) expires = now + VisibleMs;
         if (frame.Bounds != rect) frame.Bounds = rect;
         if (!frame.Visible)
         {

@@ -337,7 +337,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
       || typeof message.id !== "string" || !Number.isFinite(message.foundAt)) return;
 
   if (!incoming || message.foundAt >= incoming.foundAt) {
-    incoming = { tabId: sender.tab.id, id: message.id, foundAt: message.foundAt };
+    incoming = { tabId: sender.tab.id, id: message.id, foundAt: message.foundAt, shown: message.focusedLocally === true };
   }
   if (switchTimer !== null) return;
   switchTimer = setTimeout(() => {
@@ -346,7 +346,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     switchTimer = null;
     enqueue(async () => {
       if (!await mayShow(candidate)) return;
-      candidate.receivedWhileFocused = (await chrome.windows.getLastFocused()).focused;
+      if (!candidate.shown) candidate.receivedWhileFocused = (await chrome.windows.getLastFocused()).focused;
       const { latestListing } = await chrome.storage.session.get("latestListing");
       if (latestListing && candidate.foundAt < latestListing.foundAt) return;
       await chrome.storage.session.set({ latestListing: candidate });

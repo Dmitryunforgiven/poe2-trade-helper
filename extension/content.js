@@ -142,6 +142,10 @@
       if (document.activeElement === button) waiting.focusedButton = button;
     }
     if (waiting.button !== button) {
+      if (!waiting.button) {
+        waiting.until = Date.now() + 20000;
+        notify({ type: "hold-listing", id: waiting.id, until: waiting.until });
+      }
       waiting.button?.removeAttribute("data-poe2-demand-focus");
       waiting.button = button;
       notify({ type: "feed-status", id: waiting.id, state: "demand" });
@@ -153,7 +157,7 @@
       endConfirmation();
     } else if (button === getTravelButton(row)) {
       endConfirmation();
-      const until = Date.now() + 20000;
+      const until = Date.now() + confirmationGrace;
       confirmation = { id: row.dataset.id, path: location.pathname, original: button, until };
       notify({ type: "hold-listing", id: row.dataset.id, until });
     }
@@ -275,7 +279,10 @@
         feed.push({ id, foundAt: candidate.foundAt, state, seeded: candidate.seeded, ...detail });
       }
     }
-    if (newest) notify({ type: "new-listing", ...newest });
+    if (newest) {
+      const focusedLocally = focusFreshListing(newest);
+      notify({ type: "new-listing", ...newest, focusedLocally });
+    }
     if (feed.length) notify({ type: "feed-listed", listings: feed });
     if (gone.length) notify({ type: "feed-gone", ids: gone });
     if (Number.isFinite(checkAgain) && checkAgain > now) {
@@ -341,6 +348,16 @@
     if (!button) return false;
     button.focus({ preventScroll: true });
     return document.activeElement === button;
+  }
+
+  function focusFreshListing(request) {
+    if (autoClick || !isForeground() || isEditing() || currentConfirmation()) return false;
+    const row = getCandidateRow(request);
+    if (!row) return false;
+    shownListing = { id: request.id, path: location.pathname };
+    pendingFocus = null;
+    row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    return focusTravelButton(row);
   }
 
   function focusAfterActivation() {
