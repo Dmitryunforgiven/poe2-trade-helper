@@ -510,8 +510,20 @@ async function test() {
     onMessage({ type: "set-live-search", search: route, live }, {}, resolve));
   assert.equal((await setLive(false)).ok, true);
   assert.equal((await status()).live, false);
+  const firstLiveResult = listing("first-result-in-same-render-as-live-start");
+  firstLiveResult.querySelector = alreadyVisible.querySelector;
+  rows.unshift(firstLiveResult);
   assert.equal((await setLive(true)).ok, true);
   assert.equal((await status()).live, true);
+  const firstResult = notices.find((notice) => notice.type === "new-listing" && notice.id === firstLiveResult.dataset.id);
+  assert.ok(firstResult);
+  rows.shift();
+  observe();
+  assert.equal(removedFromFeed(firstLiveResult.dataset.id), false);
+  await advance(100);
+  rows.unshift(firstLiveResult);
+  observe();
+  assert.equal(message("listing-ready", undefined, firstResult), true);
 
   await checkAutoSwitch();
   await checkReconnectLiveTabs();
@@ -912,6 +924,13 @@ async function checkAutoSwitch() {
     assert.deepEqual(switches.slice(before), [[10, "listing-ready", id], [10, true], [10, "show-listing", id]]);
     assert.equal(automaticClickEligible, false);
   }
+  const before = switches.length;
+  onListing({ type: "new-listing", id: "removed", foundAt: ++now,
+    alternatives: [{ id: "available", foundAt: now }] }, otherSender);
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.slice(before), [[10, "listing-ready", "removed"],
+    [10, "listing-ready", "available"], [10, true], [10, "show-listing", "available"]]);
 }
 
 test().catch((error) => {

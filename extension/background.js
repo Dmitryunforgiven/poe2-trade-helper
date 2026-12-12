@@ -1,6 +1,6 @@
 globalThis.importScripts?.("settings.js");
 
-let incoming = null;
+let incoming = [];
 let switchTimer = null;
 let work = Promise.resolve();
 const overlayHost = "com.poe2.grid_overlay";
@@ -71,7 +71,7 @@ function removeFeedTab(tabId) {
 }
 
 chrome.tabs.onUpdated?.addListener((tabId, change) => {
-  if (change.status === "loading" || change.url && !change.url.startsWith("https://pathofexile2.com/trade/")) {
+  if (change.url && !change.url.startsWith("https://pathofexile2.com/trade/")) {
     removeFeedTab(tabId);
   }
 });
@@ -253,7 +253,7 @@ function recordOverlay(state) {
   chrome.storage.session.set({ overlayDelivery: state }).catch(() => {});
 }
 
-chrome.runtime.onMessage.addListener((message, sender) => {
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.tab && sender.frameId === 0) {
     const tabId = sender.tab.id;
     if (message.type === "feed-tab") {
@@ -270,13 +270,18 @@ chrome.runtime.onMessage.addListener((message, sender) => {
         title: typeof message.title === "string" ? message.title.slice(0, 64) : "",
         filters: typeof message.filters === "string" ? message.filters.slice(0, 600) : "",
       };
-      if (JSON.stringify(previous) === JSON.stringify(tab)) return;
+      const needsSync = tab.enabled && tab.live && (!previous?.enabled || !previous.live || previous.search !== search);
+      if (JSON.stringify(previous) === JSON.stringify(tab)) {
+        reply?.({ needsSync: false });
+        return;
+      }
       if (previous?.search !== search || !live || !tab.enabled) {
         for (const [key, entry] of feedEntries) {
           if (entry.tabId === tabId) feedEntries.delete(key);
         }
       }
       feedTabs.set(tabId, tab);
+      reply?.({ needsSync });
       chrome.runtime.sendMessage?.({ type: "trade-tab-status", tab })?.catch(() => {});
       sendFeed();
     } else if (message.type === "feed-listed" && feedTabs.get(tabId)?.live && feedTabs.get(tabId).enabled
@@ -336,24 +341,34 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (message.type !== "new-listing" || !sender.tab || sender.frameId !== 0
       || typeof message.id !== "string" || !Number.isFinite(message.foundAt)) return;
 
-  if (!incoming || message.foundAt >= incoming.foundAt) {
-    incoming = { tabId: sender.tab.id, id: message.id, foundAt: message.foundAt, shown: message.focusedLocally === true };
+  const alternatives = Array.isArray(message.alternatives) ? message.alternatives.slice(0, 7) : [];
+  for (const candidate of [...alternatives.reverse(), message]) {
+    if (typeof candidate?.id !== "string" || !Number.isFinite(candidate.foundAt)) continue;
+    incoming.unshift({ tabId: sender.tab.id, id: candidate.id, foundAt: candidate.foundAt,
+      shown: candidate.focusedLocally === true });
   }
+  incoming.sort((a, b) => b.foundAt - a.foundAt);
+  incoming.length = Math.min(incoming.length, 32);
   if (switchTimer !== null) return;
   switchTimer = setTimeout(() => {
-    const candidate = incoming;
-    incoming = null;
+    const batch = incoming;
+    incoming = [];
     switchTimer = null;
     enqueue(async () => {
-      if (!await mayShow(candidate)) return;
-      const config = await getTabConfig(candidate.tabId);
-      if (!config.enabled) return;
-      if (!candidate.shown && config.autoClick)
-        candidate.receivedWhileFocused = (await chrome.windows.getLastFocused()).focused;
       const { latestListing } = await chrome.storage.session.get("latestListing");
-      if (latestListing && candidate.foundAt < latestListing.foundAt) return;
-      await chrome.storage.session.set({ latestListing: candidate });
-      await showLatestListing(candidate);
+      let discarded = false;
+      for (const candidate of batch) {
+        if (latestListing && candidate.foundAt < latestListing.foundAt) break;
+        if (!await mayShow(candidate)) continue;
+        const config = await getTabConfig(candidate.tabId);
+        if (!config.enabled) continue;
+        if (!candidate.shown && config.autoClick)
+          candidate.receivedWhileFocused = (await chrome.windows.getLastFocused()).focused;
+        await chrome.storage.session.set({ latestListing: candidate });
+        if (await showLatestListing(candidate) !== "unavailable") return;
+        discarded = true;
+      }
+      if (discarded) await chrome.storage.session.set({ latestListing: latestListing ?? null });
     });
   }, 75);
 });
@@ -451,14 +466,15 @@ async function showLatestListing(candidate, allowAutoClick = true) {
     if (config.autoClick && !browserWindow.focused) return;
     const request = { id: candidate.id, foundAt: candidate.foundAt, backgroundSelection: !config.autoClick };
     const ready = await chrome.tabs.sendMessage(candidate.tabId, { ...request, type: "listing-ready" });
-    if (!ready || (incoming && incoming.foundAt >= candidate.foundAt)) return;
+    if (!ready) return "unavailable";
+    if (incoming[0]?.foundAt >= candidate.foundAt) return;
 
     const currentConfig = await getTabConfig(candidate.tabId);
     if (!currentConfig.enabled || currentConfig.autoClick !== config.autoClick) return;
     if (browserWindow) browserWindow = await chrome.windows.getLastFocused();
     if (browserWindow?.focused === false || !await mayShow(candidate) || holdingListing()) return;
     const tab = await chrome.tabs.update(candidate.tabId, { active: true });
-    if (!tab) return;
+    if (!tab) return "unavailable";
     if (browserWindow && tab.windowId !== browserWindow.id) {
       const current = await chrome.windows.getLastFocused();
       if (!current.focused || !await mayShow(candidate) || holdingListing()) return;
@@ -471,7 +487,8 @@ async function showLatestListing(candidate, allowAutoClick = true) {
       autoEligible: config.autoClick && allowAutoClick && candidate.receivedWhileFocused === true,
     });
     if (shown) await chrome.storage.session.set({ latestListing: { ...candidate, shown: true } });
+    else return "unavailable";
   } catch {
-    // The target may have closed or navigated before the switch.
+    return "unavailable";
   }
 }

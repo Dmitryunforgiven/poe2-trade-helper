@@ -67,7 +67,7 @@
   }
 
   function notify(message) {
-    try { chrome.runtime?.sendMessage(message).catch(() => {}); }
+    try { return chrome.runtime?.sendMessage(message).catch(() => {}); }
     catch { /* The extension may have been reloaded while this tab stayed open. */ }
   }
 
@@ -207,6 +207,7 @@
     const live = livePath.test(path);
     publishFeedTab();
     if (trackedPath !== path) {
+      const startingLive = live && trackedPath?.replace(/\/$/, "") === currentSearch();
       trackedPath = path;
       shownListing = null;
       pendingFocus = null;
@@ -214,15 +215,22 @@
       endConfirmation();
       const gone = Array.from(candidates, ([id, entry]) => entry.announced ? id : null).filter(Boolean);
       if (gone.length) notify({ type: "feed-gone", ids: gone });
-      known.clear();
+      if (!startingLive) known.clear();
       candidates.clear();
       attempted.clear();
-      if (enabled && live) {
+      if (!startingLive) {
+        for (const row of getRows()) known.add(row.dataset.id);
+        if (enabled && live) seedFeed();
+        return;
+      }
+    }
+    if (!enabled || !live) {
+      if (!live) {
+        known.clear();
         for (const row of getRows()) known.add(row.dataset.id);
       }
       return;
     }
-    if (!enabled || !live) return;
 
     const rows = new Map(Array.from(getRows(), (row) => [row.dataset.id, row]));
     const now = Date.now();
@@ -231,13 +239,23 @@
       for (const id of rows.keys()) known.add(id);
     }
     let checkAgain = Infinity;
-    let newest = null;
+    const actionableListings = [];
     const gone = [];
     const feed = [];
     for (const [id, candidate] of candidates) {
-      if (!rows.has(id) || now - candidate.foundAt > 60000) {
+      if (rows.has(id)) candidate.rowMissingSince = undefined;
+      else {
+        candidate.row = null;
+        candidate.rowMissingSince ??= now;
+      }
+      const removalAt = candidate.rowMissingSince == null ? Infinity : candidate.rowMissingSince + actionLossGrace;
+      const expired = now - candidate.foundAt > 60000;
+      if (expired || removalAt <= now) {
         if (candidate.announced && !candidate.gone) gone.push(id);
         candidates.delete(id);
+        if (!expired && !candidate.gone && !paused) known.delete(id);
+      } else if (candidate.announced) {
+        checkAgain = Math.min(checkAgain, removalAt);
       }
     }
     for (const [id, row] of rows) {
@@ -273,7 +291,7 @@
         if (!paused && actionable && !candidate.switchReported
             && (!autoClick || getDemandButton(row) || getTravelButton(row))) {
           candidate.switchReported = true;
-          if (!newest || candidate.foundAt > newest.foundAt) newest = { id, foundAt: candidate.foundAt };
+          actionableListings.push({ id, foundAt: candidate.foundAt });
         }
         const detail = listingDetails(id, row);
         if (!detail) continue;
@@ -285,9 +303,11 @@
         feed.push({ id, foundAt: candidate.foundAt, state, seeded: candidate.seeded, ...detail });
       }
     }
-    if (newest) {
+    if (actionableListings.length) {
+      actionableListings.sort((a, b) => b.foundAt - a.foundAt);
+      const [newest, ...alternatives] = actionableListings;
       const focusedLocally = focusFreshListing(newest);
-      notify({ type: "new-listing", ...newest, focusedLocally });
+      notify({ type: "new-listing", ...newest, focusedLocally, alternatives: alternatives.slice(0, 7) });
     }
     if (feed.length) notify({ type: "feed-listed", listings: feed });
     if (gone.length) notify({ type: "feed-gone", ids: gone });
@@ -318,14 +338,16 @@
     const signature = JSON.stringify(state);
     if (!resend && signature === feedSignature) return;
     feedSignature = signature;
-    notify(state);
+    notify(state)?.then((reply) => {
+      if (reply?.needsSync && currentSearch() === search) refreshFeedDetails(true);
+    });
   }
 
   function refreshFeedDetails(force = false) {
     if (!enabled || !livePath.test(location.pathname)) return;
     const listings = [];
     for (const [id, entry] of candidates) {
-      if (!entry.announced || entry.gone || !entry.row.isConnected) continue;
+      if (!entry.announced || entry.gone || !entry.row?.isConnected) continue;
       const details = listingDetails(id, entry.row);
       if (!details) continue;
       const state = getDemandButton(entry.row) ? "demand"
@@ -345,7 +367,7 @@
     const candidate = candidates.get(message.id);
     if (!candidate || candidate.gone || candidate.foundAt !== message.foundAt) return null;
     const row = candidate.row;
-    return row.isConnected && row.matches(rowSelector) && row.dataset.id === message.id ? row : null;
+    return row?.isConnected && row.matches(rowSelector) && row.dataset.id === message.id ? row : null;
   }
 
   function focusTravelButton(row) {
