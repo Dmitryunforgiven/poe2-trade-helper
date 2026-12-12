@@ -28,7 +28,7 @@ let lock = Promise.resolve();
 const stored = { delays: { minDelay: 250, maxDelay: 250, cooldownSeconds: 0 } };
 const notices = [];
 const document = {
-  body: {},
+  body: { closest: () => null },
   visibilityState: "visible",
   hasFocus: () => focused,
   addEventListener: (type, cb) => events.set(type, cb),
@@ -423,7 +423,7 @@ async function test() {
   keyed.button.focus();
   assert.equal(keyEvent(), true);
   assert.equal(keyed.button.clicks, 1);
-  assert.equal(notices.at(-1).type, "hold-listing");
+  assert.equal(notices.at(-1).type, "new-listing");
   assert.equal(keyEvent({ repeat: true }), true);
   assert.equal(keyed.button.clicks, 1);
   assert.equal(keyEvent({}, "keyup"), true);
@@ -446,7 +446,7 @@ async function test() {
   observe();
   assert.equal(document.activeElement, demanded.button);
   events.get("click")({ isTrusted: true, target: demanded.button });
-  assert.equal(notices.at(-1).type, "hold-listing");
+  assert.equal(notices.at(-1).type, "new-listing");
   demanded.button.textContent = "Teleport anyway?";
   observe();
   assert.equal(document.activeElement, demanded.button);
@@ -524,6 +524,13 @@ async function test() {
   rows.unshift(firstLiveResult);
   observe();
   assert.equal(message("listing-ready", undefined, firstResult), true);
+  firstLiveResult.button.isConnected = false;
+  firstLiveResult.isConnected = false;
+  const replacement = listing(firstLiveResult.dataset.id);
+  document.activeElement = document.body;
+  rows[0] = replacement;
+  observe();
+  assert.equal(document.activeElement, replacement.button);
 
   await checkAutoSwitch();
   await checkReconnectLiveTabs();
@@ -697,13 +704,15 @@ async function checkPopupWithoutCommands() {
 
 async function checkAutoSwitch() {
   const switches = [];
-  const session = Object.fromEntries([1, 2, 3].map((id) => [`trade-tab:${id}`, { enabled: true, autoClick: true }]));
+  const session = Object.fromEntries([1, 2, 3, 4, 5, 6].map((id) => [`trade-tab:${id}`, { enabled: true, autoClick: true }]));
   const profile = { pauseUntil: 0 };
   let browserFocused = false;
   const listeners = [];
   let onFocus;
   let fireTimer;
   let releaseHoldTimer;
+  let requestTimeout;
+  let duringReadiness;
   let automaticClickEligible;
   let onCommand;
   let nativeMessage;
@@ -737,8 +746,11 @@ async function checkAutoSwitch() {
     },
     tabs: {
       async query() { return [{ id: 2 }]; },
+      async get(id) { return { id, active: id === 2 }; },
       async sendMessage(id, message) {
         switches.push([id, message.type, message.id]);
+        if (message.id === "frozen") return new Promise(() => {});
+        if (message.id === "candidate-during-next-batch" && message.type === "listing-ready") duringReadiness();
         if (message.type === "show-listing") automaticClickEligible = message.autoEligible;
         return message.id !== "removed";
       },
@@ -763,10 +775,14 @@ async function checkAutoSwitch() {
     Date: { now: () => now },
     setTimeout(callback, delay) {
       if (delay === 75) { fireTimer = callback; return 1; }
+      if (delay === 750) { requestTimeout = callback; return 3; }
       releaseHoldTimer = callback;
       return 2;
     },
-    clearTimeout(id) { if (id === 2) releaseHoldTimer = null; },
+    clearTimeout(id) {
+      if (id === 2) releaseHoldTimer = null;
+      if (id === 3) requestTimeout = null;
+    },
   });
   vm.runInContext(worker, workerContext);
   vm.runInContext(fs.readFileSync(path.join(extension, "settings.js"), "utf8"), workerContext);
@@ -838,7 +854,7 @@ async function checkAutoSwitch() {
   nativeMessage({ kind: "feed" });
   onListing({
     type: "feed-listed",
-    listings: [{ id, foundAt: now, name: "Dusk Staff", price: "3 exalted" }],
+    listings: [{ id, foundAt: now, name: "Dusk Staff", price: "3 exalted", state: "demand" }],
   }, sender);
   const packet = nativePackets.at(-1);
   assert.equal(packet.kind, "feed");
@@ -931,6 +947,41 @@ async function checkAutoSwitch() {
   await vm.runInContext("work", workerContext);
   assert.deepEqual(switches.slice(before), [[10, "listing-ready", "removed"],
     [10, "listing-ready", "available"], [10, true], [10, "show-listing", "available"]]);
+
+  const send = (tabId, id) => onListing({ type: "new-listing", id, foundAt: ++now },
+    { tab: { id: tabId }, frameId: 0 });
+  for (const id of [1, 2, 3, 4, 5, 6]) session[`trade-tab:${id}`] = { enabled: true, autoClick: false };
+  browserFocused = false;
+  for (const id of [1, 2, 3, 4, 5]) send(id, `live-tab-${id}`);
+  send(6, "frozen");
+  fireTimer();
+  await new Promise(setImmediate);
+  assert.deepEqual(switches.at(-1), [6, "listing-ready", "frozen"]);
+  requestTimeout(false);
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.at(-1), [5, "show-listing", "live-tab-5"]);
+
+  duringReadiness = () => send(1, "removed");
+  send(4, "candidate-during-next-batch");
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.slice(-2), [
+    [4, "show-listing", "candidate-during-next-batch"], [1, "listing-ready", "removed"],
+  ]);
+
+  session["trade-tab:6"].autoClick = true;
+  send(3, "manual-with-auto-in-background");
+  send(6, "auto-with-browser-unfocused");
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.at(-1), [3, "show-listing", "manual-with-auto-in-background"]);
+  browserFocused = true;
+  onFocus(7);
+  await vm.runInContext("work", workerContext);
+  assert.deepEqual(switches.at(-1), [6, "show-listing", "auto-with-browser-unfocused"]);
+  assert.equal(automaticClickEligible, false);
 }
 
 test().catch((error) => {

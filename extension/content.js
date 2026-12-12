@@ -33,6 +33,7 @@
   const observer = new MutationObserver(() => {
     updateConfirmation();
     trackRecentListings();
+    focusAfterActivation();
     scan();
   });
 
@@ -60,7 +61,7 @@
     const buttons = row.querySelectorAll("button.direct-btn");
     return Array.from(buttons).find((button) => {
       const label = button.textContent.replace(/\s+/g, " ").trim().toLowerCase();
-      return accepts(label)
+      return (accepts(label) || (!label && accepts((button.getAttribute?.("aria-label") || button.title || "").trim().toLowerCase())))
         && !button.matches(":disabled, [aria-disabled='true']")
         && (!visible || button.getClientRects().length > 0);
     });
@@ -163,7 +164,6 @@
       endConfirmation();
       const until = Date.now() + confirmationGrace;
       confirmation = { id: row.dataset.id, path: location.pathname, original: button, until };
-      notify({ type: "hold-listing", id: row.dataset.id, until });
     }
   }
 
@@ -266,10 +266,16 @@
       known.add(id);
       if (candidate) {
         candidate.row = row;
-        if (candidate.gone) continue;
         const demand = getDemandButton(row, false);
         const travel = getTravelButton(row, false);
         const actionable = demand || travel;
+        if (candidate.gone) {
+          if (!actionable || isUnavailable(row)) continue;
+          candidate.gone = false;
+          candidate.switchReported = candidate.seeded === true;
+          candidate.details = null;
+          if (!candidate.seeded) candidate.foundAt = now;
+        }
         let removalAt = Infinity;
         if (actionable) {
           candidate.hadAction = true;
@@ -288,8 +294,7 @@
         }
         checkAgain = Math.min(checkAgain, removalAt);
         if (paused && !candidate.announced) continue;
-        if (!paused && actionable && !candidate.switchReported
-            && (!autoClick || getDemandButton(row) || getTravelButton(row))) {
+        if (!paused && actionable && !candidate.switchReported) {
           candidate.switchReported = true;
           actionableListings.push({ id, foundAt: candidate.foundAt });
         }
@@ -366,16 +371,17 @@
         || Date.now() - message.foundAt > 60000) return null;
     const candidate = candidates.get(message.id);
     if (!candidate || candidate.gone || candidate.foundAt !== message.foundAt) return null;
-    const row = candidate.row;
+    const row = candidate.row?.isConnected ? candidate.row
+      : Array.from(getRows()).find((item) => item.dataset.id === message.id);
     return row?.isConnected && row.matches(rowSelector) && row.dataset.id === message.id ? row : null;
   }
 
   function focusTravelButton(row) {
-    if (!isForeground() || !row) return false;
+    if (!isForeground() || !row) return null;
     const button = getDemandButton(row) || getTravelButton(row);
-    if (!button) return false;
+    if (!button) return null;
     button.focus({ preventScroll: true });
-    return document.activeElement === button;
+    return document.activeElement === button ? button : null;
   }
 
   function focusFreshListing(request) {
@@ -385,20 +391,23 @@
     const row = getCandidateRow(request);
     if (!row) return false;
     shownListing = { id: request.id, path: location.pathname };
-    pendingFocus = null;
     row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    const focused = focusTravelButton(row);
-    if (focused && waiting) waiting.replacedFocus = document.activeElement;
-    return focused;
+    const button = focusTravelButton(row);
+    pendingFocus = { request, button };
+    if (button && waiting) waiting.replacedFocus = button;
+    return Boolean(button);
   }
 
   function focusAfterActivation() {
     if (!pendingFocus || !isForeground()) return;
-    const request = pendingFocus;
-    pendingFocus = null;
-    if (request.manual ? Date.now() < manualFocusUntil : !autoClick && !isEditing()) {
-      focusTravelButton(getCandidateRow(request, request.manual));
+    const { request, button } = pendingFocus;
+    if (Date.now() - request.foundAt > 60000 || (request.manual ? Date.now() >= manualFocusUntil : autoClick)) {
+      pendingFocus = null;
+      return;
     }
+    if (currentConfirmation()?.button || (!request.manual && isEditing())) return;
+    if (button && (button.isConnected !== false || (document.activeElement && document.activeElement !== document.body))) return;
+    pendingFocus.button = focusTravelButton(getCandidateRow(request, request.manual));
   }
 
   function isEditing() {
@@ -649,11 +658,11 @@
       const row = enabled && livePath.test(location.pathname) && shownListing?.path === location.pathname
         && Array.from(getRows()).find((item) => item.dataset.id === shownListing.id);
       if (row && isForeground()) row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-      reply(focusTravelButton(row));
+      reply(Boolean(focusTravelButton(row)));
     } else if (message.type === "listing-ready" || message.type === "show-listing") {
       const candidate = getCandidateRow(message, message.manual);
-      const visible = message.backgroundSelection !== true;
-      const row = candidate && (getTravelButton(candidate, visible) || getDemandButton(candidate, visible)) ? candidate : null;
+      const row = candidate && (getTravelButton(candidate, false) || getDemandButton(candidate, false)) ? candidate : null;
+      if (!row && candidate && !message.manual) candidates.get(message.id).switchReported = false;
       if (row && message.type === "show-listing") {
         if (message.manual) {
           manualFocusUntil = Date.now() + 20000;
@@ -666,8 +675,7 @@
           seen.delete(message.id);
           scan();
         } else if ((!autoClick && !isEditing()) || message.manual) {
-          const focused = focusTravelButton(row);
-          pendingFocus = !focused && !isForeground() ? message : null;
+          pendingFocus = { request: message, button: focusTravelButton(row) };
         }
       }
       reply(Boolean(row));

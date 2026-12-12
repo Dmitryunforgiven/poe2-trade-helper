@@ -223,18 +223,19 @@ async function openFromFeed(listing) {
       || Date.now() - entry.foundAt > 60000) return;
   const request = { id: entry.id, foundAt: entry.foundAt, manual: true };
   try {
-    if (!await chrome.tabs.sendMessage(entry.tabId, { ...request, type: "listing-ready" })) {
+    if (!await sendListingRequest(entry.tabId, { ...request, type: "listing-ready" })) {
       changeFeedState(entry.tabId, entry.id, "gone");
       sendFeed();
       return;
     }
-    holdListing(entry.tabId, entry.id, Date.now() + 20000);
+    if (entry.state === "demand") holdListing(entry.tabId, entry.id, Date.now() + 20000);
     const tab = await chrome.tabs.update(entry.tabId, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true });
-    if (await chrome.tabs.sendMessage(entry.tabId, { ...request, type: "show-listing" })) return;
+    if (await sendListingRequest(entry.tabId, { ...request, type: "show-listing" })) return;
   } catch {
     // The tab or listing may have closed between validation and activation.
   }
+  if (listingHold?.tabId === entry.tabId && listingHold.id === entry.id) releaseListingHold(listingHold);
   changeFeedState(entry.tabId, entry.id, "gone");
   sendFeed();
 }
@@ -354,22 +355,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     const batch = incoming;
     incoming = [];
     switchTimer = null;
-    enqueue(async () => {
-      const { latestListing } = await chrome.storage.session.get("latestListing");
-      let discarded = false;
-      for (const candidate of batch) {
-        if (latestListing && candidate.foundAt < latestListing.foundAt) break;
-        if (!await mayShow(candidate)) continue;
-        const config = await getTabConfig(candidate.tabId);
-        if (!config.enabled) continue;
-        if (!candidate.shown && config.autoClick)
-          candidate.receivedWhileFocused = (await chrome.windows.getLastFocused()).focused;
-        await chrome.storage.session.set({ latestListing: candidate });
-        if (await showLatestListing(candidate) !== "unavailable") return;
-        discarded = true;
-      }
-      if (discarded) await chrome.storage.session.set({ latestListing: latestListing ?? null });
-    });
+    enqueue(() => selectListing(batch));
   }, 75);
 });
 
@@ -451,43 +437,93 @@ function releaseListingHold(hold) {
 }
 
 async function resumeLatest(allowAutoClick = true) {
-  const { latestListing } = await chrome.storage.session.get("latestListing");
-  if (latestListing) await showLatestListing(latestListing, allowAutoClick);
+  await selectListing([], allowAutoClick);
+}
+
+async function selectListing(batch, allowAutoClick = true) {
+  const { latestListing, lastShownListing, pendingListings } = await chrome.storage.session.get({
+    latestListing: null, lastShownListing: null, pendingListings: [],
+  });
+  const lastShown = latestListing?.shown ? latestListing : lastShownListing;
+  const unique = new Map();
+  for (const candidate of [...batch, ...pendingListings]) {
+    const key = `${candidate.tabId}:${candidate.id}:${candidate.foundAt}`;
+    if (!unique.has(key) && (!lastShown || candidate.foundAt >= lastShown.foundAt)
+        && Date.now() - candidate.foundAt <= 60000) unique.set(key, candidate);
+  }
+  const candidates = Array.from(unique.values()).sort((a, b) => b.foundAt - a.foundAt).slice(0, 32);
+  const deferred = [];
+  for (const candidate of candidates) {
+    const result = await showLatestListing(candidate, allowAutoClick);
+    if (result === "unavailable") continue;
+    if (result === "deferred") {
+      deferred.push(candidate);
+      continue;
+    }
+    const shown = { ...candidate, shown: true };
+    await chrome.storage.session.set({
+      latestListing: shown, lastShownListing: shown, pendingListings: deferred,
+    });
+    return;
+  }
+  if (batch.length || pendingListings.length) {
+    await chrome.storage.session.set({
+      latestListing: deferred.length ? { ...deferred[0], shown: false } : lastShown,
+      pendingListings: deferred,
+    });
+  }
+}
+
+async function sendListingRequest(tabId, request) {
+  let timeout;
+  try {
+    return await Promise.race([
+      chrome.tabs.sendMessage(tabId, request, { frameId: 0 }),
+      new Promise((resolve) => { timeout = setTimeout(resolve, 750, false); }),
+    ]);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+  }
 }
 
 async function showLatestListing(candidate, allowAutoClick = true) {
-  if (holdingListing() || candidate.shown || Date.now() - candidate.foundAt > 60000) return;
-  if (!await mayShow(candidate)) return;
+  if (Date.now() - candidate.foundAt > 60000 || !await mayShow(candidate)) return "unavailable";
 
   try {
     const config = await getTabConfig(candidate.tabId);
-    if (!config.enabled) return;
+    if (!config.enabled) return "unavailable";
+    if (holdingListing()) return "deferred";
+    if (candidate.shown && (await chrome.tabs.get(candidate.tabId)).active) return "shown";
     let browserWindow = config.autoClick ? await chrome.windows.getLastFocused() : null;
-    if (config.autoClick && !browserWindow.focused) return;
-    const request = { id: candidate.id, foundAt: candidate.foundAt, backgroundSelection: !config.autoClick };
-    const ready = await chrome.tabs.sendMessage(candidate.tabId, { ...request, type: "listing-ready" });
+    if (browserWindow && candidate.receivedWhileFocused === undefined) {
+      candidate.receivedWhileFocused = browserWindow.focused;
+    }
+    if (browserWindow?.focused === false) return "deferred";
+    const request = { id: candidate.id, foundAt: candidate.foundAt };
+    const ready = await sendListingRequest(candidate.tabId, { ...request, type: "listing-ready" });
     if (!ready) return "unavailable";
-    if (incoming[0]?.foundAt >= candidate.foundAt) return;
 
     const currentConfig = await getTabConfig(candidate.tabId);
-    if (!currentConfig.enabled || currentConfig.autoClick !== config.autoClick) return;
+    if (!currentConfig.enabled || currentConfig.autoClick !== config.autoClick) return "unavailable";
     if (browserWindow) browserWindow = await chrome.windows.getLastFocused();
-    if (browserWindow?.focused === false || !await mayShow(candidate) || holdingListing()) return;
+    if (!await mayShow(candidate)) return "unavailable";
+    if (browserWindow?.focused === false || holdingListing()) return "deferred";
     const tab = await chrome.tabs.update(candidate.tabId, { active: true });
     if (!tab) return "unavailable";
     if (browserWindow && tab.windowId !== browserWindow.id) {
       const current = await chrome.windows.getLastFocused();
-      if (!current.focused || !await mayShow(candidate) || holdingListing()) return;
+      if (!await mayShow(candidate)) return "unavailable";
+      if (!current.focused || holdingListing()) return "deferred";
       await chrome.windows.update(tab.windowId, { focused: true });
     }
 
-    if (!await mayShow(candidate) || holdingListing()) return;
-    const shown = await chrome.tabs.sendMessage(candidate.tabId, {
+    if (!await mayShow(candidate)) return "unavailable";
+    if (holdingListing()) return "deferred";
+    const shown = await sendListingRequest(candidate.tabId, {
       ...request, type: "show-listing",
       autoEligible: config.autoClick && allowAutoClick && candidate.receivedWhileFocused === true,
     });
-    if (shown) await chrome.storage.session.set({ latestListing: { ...candidate, shown: true } });
-    else return "unavailable";
+    return shown ? "shown" : "unavailable";
   } catch {
     return "unavailable";
   }
