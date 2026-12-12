@@ -4,8 +4,13 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const extension = path.join(__dirname, "../extension");
+const manifest = JSON.parse(fs.readFileSync(path.join(extension, "manifest.json"), "utf8"));
+assert.deepEqual(manifest.host_permissions, ["https://pathofexile2.com/*"]);
+for (const script of manifest.content_scripts) {
+  assert.deepEqual(script.matches, ["https://pathofexile2.com/trade/*"]);
+}
 const scripts = ["settings.js", "content.js"].map((file) => fs.readFileSync(path.join(extension, file), "utf8"));
-const route = "/trade2/search/poe2/Standard/example";
+const route = "/trade/search/poe2/Conquerors%20of%20Wraeclast/example";
 const location = { pathname: route };
 const timers = new Map();
 const events = new Map();
@@ -27,7 +32,8 @@ const document = {
   visibilityState: "visible",
   hasFocus: () => focused,
   addEventListener: (type, cb) => events.set(type, cb),
-  querySelectorAll: (selector) => selector === "button, a, [role='button']" ? (liveControl ? [liveControl] : []) : rows,
+  querySelector: (selector) => selector === "button.livesearch-btn" ? liveControl : null,
+  querySelectorAll: () => rows,
 };
 
 const context = vm.createContext({
@@ -493,6 +499,7 @@ async function test() {
   assert.equal(removedFromFeed(confirmationRow.dataset.id), false);
 
   liveControl = {
+    style: {},
     get textContent() { return location.pathname.endsWith("/live") ? "− Deactivate Live Search" : "+ Activate Live Search"; },
     matches: () => false,
     click() {
@@ -558,7 +565,7 @@ async function checkReconnectLiveTabs() {
     windows: { onFocusChanged: { addListener() {} } },
     tabs: {
       async query(filter) {
-        assert.equal(filter.url, "https://www.pathofexile.com/trade2/*");
+        assert.equal(filter.url, "https://pathofexile2.com/trade/*");
         return [{ id: 42 }];
       },
       async sendMessage(id, message) {

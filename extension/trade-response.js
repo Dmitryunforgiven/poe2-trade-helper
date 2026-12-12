@@ -2,8 +2,8 @@
   const marker = Symbol.for("poe2-live-travel.trade-response");
   const siteFetch = window.fetch;
   if (siteFetch[marker]) return;
-  const isTradeFetch = /^\/api\/trade2\/fetch\//;
-  const isSearch = /^\/api\/trade2\/search\//;
+  const isTradeFetch = /^\/api\/trade\/fetch\//;
+  const isSearch = /^\/api\/trade\/search\//;
 
   function publish(type, fields) {
     window.postMessage({ type, ...fields }, location.origin);
@@ -89,7 +89,7 @@
           if (typeof id === "string") publish("poe2-overlay-query", { id, query });
         });
       }
-      if (url.pathname === "/api/trade2/data/stats") {
+      if (url.pathname === "/api/trade/data/stats") {
         return response.clone().json().then(({ result }) => {
           if (!Array.isArray(result)) return;
           const stats = result.flatMap(({ entries }) => Array.isArray(entries)

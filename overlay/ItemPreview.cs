@@ -182,9 +182,9 @@ internal sealed class ItemPreview : Form
             new Rectangle(Width / 2, Height - 23, Width / 2 - 16, 19), Gold, titleFlags | TextFormatFlags.Right);
     }
 
-    private static Uri? ArtUri(string? value) => Uri.TryCreate(new Uri("https://www.pathofexile.com"), value, out var uri)
+    private static Uri? ArtUri(string? value) => Uri.TryCreate(new Uri("https://pathofexile2.com"), value, out var uri)
         && uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo.Length == 0
-        && uri.Host is "web.poecdn.com" or "www.pathofexile.com"
+        && uri.Host is "web.poecdn.com" or "pathofexile2.com"
         && (uri.AbsolutePath.StartsWith("/image/") || uri.AbsolutePath.StartsWith("/gen/image/"))
         ? uri : null;
 

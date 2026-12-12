@@ -71,13 +71,13 @@ function removeFeedTab(tabId) {
 }
 
 chrome.tabs.onUpdated?.addListener((tabId, change) => {
-  if (change.status === "loading" || change.url && !change.url.startsWith("https://www.pathofexile.com/trade2/")) {
+  if (change.status === "loading" || change.url && !change.url.startsWith("https://pathofexile2.com/trade/")) {
     removeFeedTab(tabId);
   }
 });
 
 async function reconnectTradeTabs(seedExisting = false) {
-  const tabs = await chrome.tabs.query({ url: "https://www.pathofexile.com/trade2/*", status: "complete" });
+  const tabs = await chrome.tabs.query({ url: "https://pathofexile2.com/trade/*", status: "complete" });
   const liveTabs = await Promise.all(tabs.filter((tab) => tab.id !== undefined).map(async (tab) => {
     try {
       try {

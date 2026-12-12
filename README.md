@@ -14,15 +14,15 @@ PoE2 Trade Helper is built to help you buy contested items in Path of Exile 2 be
 
 ## Install and start Live Search
 
-You need Windows x64, Chrome or Edge, and access to PoE2 Trade.
+You need Windows x64, Chrome or Edge, and an account on the new PoE2 Trade site.
 
 1. Download the release ZIP and extract it to a permanent folder.
 2. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, and use **Load unpacked** to select the extracted `extension` folder. The extension appears as **PoE2 Live Travel**.
 3. Copy the extension ID shown by the browser. Run `overlay/Poe2GridOverlay.exe`, paste the ID, and click **Connect Chrome and Edge**. Repeat this step if the extension ID or executable path changes.
-4. Open a PoE2 Trade search, turn on **Enable on this tab** in the extension popup, then start **Live Search** on the trade page. Repeat for each search you want in the feed.
+4. Sign in to [PoE2 Trade](https://pathofexile2.com/trade/search/poe2), open a search using the English interface, turn on **Enable on this tab** in the extension popup, then start **Live Search** on the trade page. Repeat for each search you want in the feed.
 5. In the Windows app or its tray menu, turn on **Show Recent Listings**.
 
-To update, quit the overlay from its tray menu, extract the new release over the existing files, reload the browser extension, and reopen the overlay. Enable the trade tabs again after reloading the extension.
+To update, quit the overlay from its tray menu, extract the new release over the existing files, reload the browser extension, and reopen the overlay. If the browser asks for access to `pathofexile2.com`, grant it. Enable the trade tabs again after reloading the extension.
 
 ## Set up the shop highlight
 
@@ -32,4 +32,4 @@ To update, quit the overlay from its tray menu, extract the new release over the
 
 If listings stop appearing, use **Reconnect trade tabs** and **Check overlay connection** in the extension popup.
 
-Before enabling auto-click, review the [Grinding Gear Games Terms of Use](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy).
+Before enabling auto-click, review the [Grinding Gear Games Terms of Use](https://pathofexile2.com/legal/terms-of-use-and-privacy-policy).

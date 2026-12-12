@@ -134,7 +134,7 @@ function matchingTradeMods(mods, labels, card) {
   globalThis.poeTravelBridgeReady = true;
   const cells = new Map();
   let travel = null;
-  const page = /^\/trade2\/search\/poe2\//;
+  const page = /^\/trade\/search\/poe2\//;
 
   function sendCell() {
     if (!travel || !cells.has(travel.id) || Date.now() - travel.startedAt > 1500) return;
@@ -191,7 +191,7 @@ function matchingTradeMods(mods, labels, card) {
     if (!button || !page.test(location.pathname) || !document.hasFocus()) return;
     const row = button.closest(".resultset .row[data-id]:not(.exchange)");
     const label = button.textContent.replace(/\s+/g, " ").trim().toLowerCase();
-    if (!row || !/^(?:travel to hideout|teleport anyway\??)$/.test(label)) return;
+    if (!row || !/^(?:travel to hideout|(?:in demand\. )?teleport anyway\??)$/.test(label)) return;
 
     travel = { id: row.dataset.id, startedAt: Date.now() };
     if (!cells.has(travel.id)) {

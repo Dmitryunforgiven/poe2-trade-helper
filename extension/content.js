@@ -1,7 +1,7 @@
 (() => {
   if (globalThis.poeTravelContentReady) return;
   globalThis.poeTravelContentReady = true;
-  const livePath = /^\/trade2\/search\/poe2\/[^/]+\/[^/]+\/live\/?$/;
+  const livePath = /^\/trade\/search\/poe2\/[^/]+\/[^/]+\/live\/?$/;
   const rowSelector = ".resultset .row[data-id]:not(.exchange)";
   const seen = new Set();
   const attempted = new Set();
@@ -49,7 +49,7 @@
   }
 
   function isUnavailable(row) {
-    return Array.from(row.querySelectorAll("button.direct-btn")).some((button) =>
+    return row.classList?.contains("gone") || Array.from(row.querySelectorAll("button.direct-btn")).some((button) =>
       /no longer available|unavailable|expired|item sold/i.test(
         [button.textContent, button.title].filter(Boolean).join(" ")
       )
@@ -299,7 +299,7 @@
   function publishFeedTab(resend = false) {
     const search = currentSearch();
     const id = search.split("/").at(-1);
-    const onTrade = /^\/trade2\/search\/poe2\/[^/]+(?:\/[^/]+)?$/.test(search);
+    const onTrade = /^\/trade\/search\/poe2\/[^/]+(?:\/[^/]+)?$/.test(search);
     if (onTrade && decodedPath !== search && typeof decodeTradeQuery === "function") {
       decodedPath = search;
       decodeTradeQuery(id).then(() => {
@@ -560,12 +560,9 @@
   }
 
   function availableSearchAction() {
-    const live = livePath.test(location.pathname);
-    const expected = live ? "deactivate live search" : "activate live search";
-    return Array.from(document.querySelectorAll("button, a, [role='button']")).find((button) =>
-      [button.getAttribute?.("aria-label"), button.title, button.innerText, button.textContent].some((text) =>
-        text?.replace(/\s+/g, " ").toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") === expected)
-      && !button.matches(":disabled, [aria-disabled='true']")) ?? null;
+    const button = document.querySelector("button.livesearch-btn");
+    return button && !button.hidden && button.style.display !== "none"
+      && !button.matches(":disabled, [aria-disabled='true']") ? button : null;
   }
 
   async function setLiveSearch(search, enable) {

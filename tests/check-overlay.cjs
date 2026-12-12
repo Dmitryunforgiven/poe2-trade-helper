@@ -8,7 +8,7 @@ const executable = process.argv[2] || path.join(__dirname, "../dist/overlay/Poe2
 
 async function browserBridge() {
   const id = "a".repeat(64);
-  const origin = "https://www.pathofexile.com";
+  const origin = "https://pathofexile2.com";
   const messages = [];
   const listeners = {};
   const button = {
@@ -20,7 +20,7 @@ async function browserBridge() {
   }
   let fetches = 0;
   const response = {
-    url: origin + "/api/trade2/fetch/example?realm=poe2",
+    url: origin + "/api/trade/fetch/example?query=search-id&realm=poe2",
     ok: true,
     clone() {
       return {
@@ -60,7 +60,7 @@ async function browserBridge() {
   const context = vm.createContext({
     window, Element, URL, atob, Blob, Response, DecompressionStream,
     Date: { now: () => 10000 },
-    location: { origin, pathname: "/trade2/search/poe2/Standard/example" },
+    location: { origin, pathname: "/trade/search/poe2/Standard/example" },
     document: {
       hasFocus: () => true,
       addEventListener(type, cb) { listeners[type] = cb; },
@@ -95,9 +95,13 @@ async function browserBridge() {
   assert.deepEqual(messages, []);
   listeners.click({ target: new Element() });
   assert.deepEqual(messages, [{ type: "overlay-mark", startedAt: 10000, x: 4, y: 8, w: 1, h: 4 }]);
+  button.textContent = "In demand. Teleport anyway?";
+  listeners.click({ target: new Element() });
+  assert.equal(messages.length, 2);
+  assert.equal(messages[1].type, "overlay-mark");
   button.textContent = "Direct Whisper";
   listeners.click({ target: new Element() });
-  assert.equal(messages.length, 1);
+  assert.equal(messages.length, 2);
 }
 
 async function nativePipe() {
