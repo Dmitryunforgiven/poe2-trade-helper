@@ -37,14 +37,27 @@
   </label>
   <label class="autoclick-option">
     <input id="toggle" type="checkbox" disabled>
-    Auto-click on this tab
+    Auto-teleport on this tab
   </label>
+  <form id="prices">
+    <fieldset id="price-fields" disabled>
+      <legend>Maximum price on this tab</legend>
+      <div class="range">
+        <label>Exalted <input id="limit-exalted" type="number" min="1" step="1" placeholder="Off"></label>
+        <label>Divine <input id="limit-divine" type="number" min="1" step="1" placeholder="Off"></label>
+        <label>Chaos <input id="limit-chaos" type="number" min="1" step="1" placeholder="Off"></label>
+      </div>
+      <p class="hint">Includes the maximum. Leave a currency blank to skip it. No currency conversion.</p>
+      <button type="submit">Save limits</button>
+    </fieldset>
+    <p id="price-status" role="status"></p>
+  </form>
   <form id="feed-name-form">
     <label>Listings group name <input id="feed-name" type="text" maxlength="64" placeholder="Use search name" disabled></label>
     <button id="save-feed-name" type="submit" disabled>Save name</button>
   </form>
   <details id="autoclick-settings">
-    <summary>Auto-click settings</summary>
+    <summary>Auto-teleport timing</summary>
     <form id="settings">
       <fieldset id="fields" aria-label="Delay and interval" disabled>
         <div class="range">

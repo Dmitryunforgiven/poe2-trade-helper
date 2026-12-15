@@ -13,15 +13,17 @@ internal sealed record OverlayCommand(string Kind, int X, int Y, int W, int H, l
 }
 
 internal sealed record FeedTab(int TabId, string Search, string Title, string Filters, bool Live,
-    bool Enabled = true, bool AutoClick = false, bool CanLive = false, string? FeedName = null)
+    bool Enabled = true, bool AutoClick = false, bool CanLive = false, string? FeedName = null, PriceLimits? PriceLimits = null)
 {
     public string Label => string.IsNullOrWhiteSpace(Title) ? $"Trade tab {TabId}" : Title;
 }
+internal sealed record PriceLimits(long? Exalted = null, long? Divine = null, long? Chaos = null);
 internal sealed record BrowserSettings(long PauseUntil, ClickDelays? Delays);
 internal sealed record ClickDelays(int MinDelay, int MaxDelay, int CooldownSeconds);
 internal sealed record OverlayAction(string Type, string? RequestId = null, FeedListing? Listing = null,
     int? TabId = null, string? Search = null, bool? Enabled = null, bool? AutoClick = null,
-    bool? Live = null, string? FeedName = null, int? Minutes = null, ClickDelays? Delays = null);
+    bool? Live = null, string? FeedName = null, int? Minutes = null, ClickDelays? Delays = null,
+    PriceLimits? PriceLimits = null);
 internal sealed record FeedListing(int TabId, string Id, long FoundAt, string Name, string Price, string State,
     string? Stats = null, string? Fee = null, ItemCard? Card = null)
 {

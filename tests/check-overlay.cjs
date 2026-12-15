@@ -51,7 +51,7 @@ async function browserBridge() {
     addEventListener(type, cb) { listeners[type] = cb; },
     postMessage(data, target) {
       assert.equal(target, origin);
-      assert.deepEqual(Object.keys(data.cells[0]).sort(), ["card", "fee", "h", "id", "mods", "name", "price", "w", "x", "y"]);
+      assert.deepEqual(Object.keys(data.cells[0]).sort(), ["card", "fee", "h", "id", "mods", "name", "price", "quote", "w", "x", "y"]);
       assert.equal(data.cells[0].name, "Dusk Staff");
       assert.equal(data.cells[0].price, "3 exalted");
       listeners.message({ source: window, origin, data });
@@ -72,6 +72,9 @@ async function browserBridge() {
   }
   assert.equal(await window.fetch(response.url), response);
   await new Promise(setImmediate);
+  assert.deepEqual({ ...context.poeTradeQuotes.get(id) }, { amount: 3, currency: "exalted", receivedAt: 10000 });
+  listeners.message({ source: window, origin, data: { type: "poe2-overlay-cells", cells: [{ id }] } });
+  assert.equal(context.poeTradeQuotes.has(id), false);
   const detail = context.poeTradeListingDetails.get(id);
   assert.equal(detail.fee, "56,048");
   assert.equal(detail.card.icon, "https://web.poecdn.com/image/example.png");
@@ -123,7 +126,7 @@ async function nativePipe() {
       { kind: "metric", text: "Physical DPS: 180" }, { kind: "mod", text: "+367 to maximum Mana", tier: "P2 + P3" },
     ] },
   };
-  const tab = { tabId: 7, search: "/staff", title: "Staves", filters: "Rarity rare", live: true };
+  const tab = { tabId: 7, search: "/staff", title: "Staves", filters: "Rarity rare", live: true, priceLimits: { divine: 20, exalted: 100 } };
   const write = (message) => {
     const body = Buffer.from(JSON.stringify(message));
     const header = Buffer.alloc(4);

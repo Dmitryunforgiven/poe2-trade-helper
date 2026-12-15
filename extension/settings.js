@@ -31,3 +31,20 @@ function travelKeyFromEvent(event) {
   const label = event.code?.startsWith("Numpad") ? `Num ${key}` : key;
   return normalizeTravelKey({ code: event.code, label });
 }
+
+var tradeCurrencies = Object.freeze(["exalted", "divine", "chaos"]);
+
+function normalizePriceLimits(input) {
+  const limits = {};
+  for (const currency of tradeCurrencies) {
+    const value = input?.[currency];
+    if (Number.isSafeInteger(value) && value > 0) limits[currency] = value;
+  }
+  return limits;
+}
+
+function withinPriceLimit(quote, limits) {
+  return Boolean(quote && tradeCurrencies.includes(quote.currency)
+    && Number.isSafeInteger(quote.amount) && quote.amount > 0
+    && Number.isSafeInteger(limits?.[quote.currency]) && quote.amount <= limits[quote.currency]);
+}

@@ -48,7 +48,8 @@ internal static class Program
             ]));
         var tabs = new[]
         {
-            new FeedTab(1, "staff", "Rare staves", "Rarity rare · +# to Level of all Spell Skills ≥ 3", true, CanLive: true),
+            new FeedTab(1, "staff", "Rare staves", "Rarity rare · +# to Level of all Spell Skills ≥ 3", true, CanLive: true,
+                PriceLimits: new PriceLimits(100, 20, 50)),
             new FeedTab(2, "ring", "Resist rings", "#% to Chaos Resistance ≥ 25", true),
             new FeedTab(3, "boots", "Boots", "Rarity rare", false),
         };

@@ -106,10 +106,11 @@
           const { w, h } = item;
           const name = [item.name, item.typeLine || item.baseType].filter(Boolean).join(" ");
           const price = listing.price && [listing.price.amount, listing.price.currency].join(" ");
+          const quote = listing.price && { amount: listing.price.amount, currency: listing.price.currency };
           const card = describeItem(item);
           const mods = card.lines.filter(({ kind }) => kind === "mod" || kind === "implicit").map(({ text }) => text);
           const fee = listing.fee?.amount ?? listing.fee ?? listing.goldFee;
-          return [{ id, x, y, w, h, name, price, fee, mods, card }];
+          return [{ id, x, y, w, h, name, price, quote, fee, mods, card }];
         });
         if (cells.length) window.postMessage({ type: "poe2-overlay-cells", cells }, location.origin);
       });

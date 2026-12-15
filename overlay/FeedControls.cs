@@ -15,6 +15,9 @@ internal sealed class FeedControls : Form
     private readonly Button live = new() { AutoSize = true };
     private readonly Button auto = new() { AutoSize = true };
     private readonly TextBox name = Input(288, 64, "Listings group name");
+    private readonly TextBox exalted = Input(88, 16, "Off");
+    private readonly TextBox divine = Input(88, 16, "Off");
+    private readonly TextBox chaos = Input(88, 16, "Off");
     private readonly TextBox from = Input(98, 5);
     private readonly TextBox to = Input(98, 5);
     private readonly TextBox cooldown = Input(98, 4);
@@ -74,7 +77,11 @@ internal sealed class FeedControls : Form
         foreach (var button in new[] { enable, live, auto }) OverlayTheme.Style(button);
         enable.Click += async (_, _) => await ForTab(tab => new OverlayAction("tab-config", Enabled: !tab.Enabled));
         live.Click += async (_, _) => await ForTab(tab => new OverlayAction("live-search", Live: !tab.Live));
-        auto.Click += async (_, _) => await ForTab(tab => new OverlayAction("tab-config", AutoClick: !tab.AutoClick));
+        auto.Click += async (_, _) =>
+        {
+            if (active?.Tab.AutoClick == true) await ForTab(_ => new OverlayAction("tab-config", AutoClick: false));
+            else await SavePrices(true);
+        };
         root.Controls.Add(tabOptions);
         var nameRow = Row();
         nameRow.Controls.Add(name);
@@ -82,9 +89,17 @@ internal sealed class FeedControls : Form
         tabOptions.EnabledChanged += (_, _) => nameRow.Enabled = tabOptions.Enabled;
         root.Controls.Add(nameRow);
 
+        root.Controls.Add(Section("Maximum price per tab · inclusive"));
+        var prices = Row();
+        var savePrices = ButtonFor("Save limits", () => SavePrices(false));
+        savePrices.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        prices.Controls.AddRange([Field("Exalted", exalted), Field("Divine", divine), Field("Chaos", chaos), savePrices]);
+        tabOptions.EnabledChanged += (_, _) => prices.Enabled = tabOptions.Enabled;
+        root.Controls.Add(prices);
+
         var timing = Row();
         timing.Controls.AddRange([Field("From (ms)", from), Field("To (ms)", to), Field("Cooldown (s)", cooldown)]);
-        settings.Controls.Add(Section("Auto-click timing"));
+        settings.Controls.Add(Section("Auto-teleport timing"));
         settings.Controls.Add(timing);
         settings.Controls.Add(ButtonFor("Save timing", SaveDelays));
         settings.Controls.Add(Section("Do not disturb"));
@@ -155,8 +170,14 @@ internal sealed class FeedControls : Form
         {
             enable.Text = tab.Enabled ? "Disable extension" : "Enable extension";
             live.Text = tab.Live ? "Stop Live Search" : "Start Live Search";
-            auto.Text = tab.AutoClick ? "Auto-click: On" : "Auto-click: Off";
+            auto.Text = tab.AutoClick ? "Auto-teleport: On" : "Auto-teleport: Off";
             auto.Enabled = tab.Enabled;
+            if (previous?.Route != active.Route || previous.Tab.TabId != tab.TabId || previous.Tab.PriceLimits != tab.PriceLimits)
+            {
+                exalted.Text = tab.PriceLimits?.Exalted?.ToString() ?? "";
+                divine.Text = tab.PriceLimits?.Divine?.ToString() ?? "";
+                chaos.Text = tab.PriceLimits?.Chaos?.ToString() ?? "";
+            }
             live.Enabled = tab.CanLive || tab.Live || tab.Search.Count(ch => ch == '/') >= 5;
             if (previous?.Route != active.Route || previous.Tab.TabId != tab.TabId || previous.Tab.FeedName != tab.FeedName)
                 name.Text = tab.FeedName ?? "";
@@ -165,8 +186,8 @@ internal sealed class FeedControls : Form
         {
             enable.Text = "Enable extension";
             live.Text = "Start Live Search";
-            auto.Text = "Auto-click: Off";
-            name.Text = "";
+            auto.Text = "Auto-teleport: Off";
+            name.Text = exalted.Text = divine.Text = chaos.Text = "";
         }
         if ((oldProfile?.Delays != profile?.Delays || previous?.Route != active?.Route) && profile?.Delays is { } delays)
         {
@@ -194,6 +215,26 @@ internal sealed class FeedControls : Form
         : Task.CompletedTask;
 
     private Task ForProfile(OverlayAction action) => active is { } choice ? Run(choice.Route, action) : Task.CompletedTask;
+
+    private Task SavePrices(bool enableAuto)
+    {
+        static long? Limit(TextBox input) => string.IsNullOrWhiteSpace(input.Text) ? null
+            : long.TryParse(input.Text, out long value) && value is > 0 and <= 9007199254740991 ? value : 0;
+        var limits = new PriceLimits(Limit(exalted), Limit(divine), Limit(chaos));
+        if (limits.Exalted == 0 || limits.Divine == 0 || limits.Chaos == 0)
+        {
+            feedback.Text = "Use positive whole numbers or leave a currency blank.";
+            return Task.CompletedTask;
+        }
+        bool any = limits != new PriceLimits();
+        if (enableAuto && !any)
+        {
+            feedback.Text = "Set a maximum for at least one currency.";
+            return Task.CompletedTask;
+        }
+        return ForTab(tab => new OverlayAction("tab-config", PriceLimits: limits,
+            AutoClick: any && (enableAuto || tab.AutoClick)));
+    }
 
     private Task SaveDelays()
     {

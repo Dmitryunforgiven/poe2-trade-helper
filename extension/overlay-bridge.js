@@ -1,4 +1,5 @@
 var poeTradeListingDetails = globalThis.poeTradeListingDetails ?? new Map();
+var poeTradeQuotes = globalThis.poeTradeQuotes ?? new Map();
 var poeTradeSearchQueries = new Map();
 var poeTradeStatLabels = new Map();
 var poeRenderedTiers = new WeakMap();
@@ -164,6 +165,13 @@ function matchingTradeMods(mods, labels, card) {
     if (event.data?.type !== "poe2-overlay-cells" || !Array.isArray(event.data.cells)) return;
     for (const cell of event.data.cells.slice(0, 100)) {
       if (!cell || typeof cell.id !== "string" || !/^[a-f0-9]{64}$/i.test(cell.id)) continue;
+      // Invalidate a prior quote even when a new response has no usable price.
+      poeTradeQuotes.delete(cell.id);
+      if (cell.quote && typeof cell.quote.currency === "string" && Number.isFinite(cell.quote.amount)) {
+        poeTradeQuotes.set(cell.id, {
+          amount: cell.quote.amount, currency: cell.quote.currency, receivedAt: Date.now(),
+        });
+      }
       if (typeof cell.name === "string" && cell.name.trim()) {
         poeTradeListingDetails.set(cell.id, {
           name: cell.name.trim().slice(0, 160),
@@ -179,6 +187,7 @@ function matchingTradeMods(mods, labels, card) {
       cells.delete(cell.id);
       cells.set(cell.id, { x, y, w, h });
     }
+    while (poeTradeQuotes.size > 2000) poeTradeQuotes.delete(poeTradeQuotes.keys().next().value);
     while (cells.size > 2000) cells.delete(cells.keys().next().value);
     while (poeTradeListingDetails.size > 2000) {
       poeTradeListingDetails.delete(poeTradeListingDetails.keys().next().value);

@@ -154,13 +154,14 @@ function browserForeground() {
   });
 }
 
-async function canAutoClick(tabId, windowId, foundAt) {
+async function canAutoClick(tabId, windowId, foundAt, quote) {
   if (!Number.isFinite(foundAt) || foundAt <= focusChangedAt) return false;
   const generation = focusGeneration;
   const [config, tab, browser] = await Promise.all([
     getTabConfig(tabId), chrome.tabs.get(tabId), chrome.windows.get(windowId),
   ]);
-  if (!config.enabled || !config.autoClick || !tab.active || tab.windowId !== browser.id
+  if (!config.enabled || !config.autoClick || !withinPriceLimit(quote, config.priceLimits)
+      || !tab.active || tab.windowId !== browser.id
       || browser.focused !== true || browser.state === "minimized" || generation !== focusGeneration) return false;
   return await browserForeground() && generation === focusGeneration;
 }
@@ -268,8 +269,12 @@ async function applyOverlayAction(action) {
   } else if (action.type === "tab-config") {
     const config = await getTabConfig(tab.tabId);
     const { enabled = config.enabled, autoClick = config.autoClick, feedName = config.feedName } = action;
+    const priceLimits = normalizePriceLimits(action.priceLimits ?? config.priceLimits);
+    if (enabled && autoClick && !Object.keys(priceLimits).length) {
+      throw new Error("Set a maximum for at least one currency.");
+    }
     const result = await chrome.tabs.sendMessage(tab.tabId,
-      { type: "configure-tab", search: tab.search, enabled, autoClick, feedName });
+      { type: "configure-tab", search: tab.search, enabled, autoClick, feedName, priceLimits });
     if (!result || result.error) throw new Error("Could not save this trade tab's settings.");
   } else {
     throw new Error("Unknown overlay action.");
@@ -328,6 +333,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       const previous = feedTabs.get(tabId);
       const tab = {
         tabId, search, live: live === true, enabled: message.enabled === true, autoClick: message.autoClick === true,
+        priceLimits: normalizePriceLimits(message.priceLimits),
         canLive: message.canLive === true, feedName: typeof message.feedName === "string" ? message.feedName.slice(0, 64) : "",
         title: typeof message.title === "string" ? message.title.slice(0, 64) : "",
         filters: typeof message.filters === "string" ? message.filters.slice(0, 600) : "",
@@ -428,7 +434,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return true;
     }
     if (message.type === "save-tab-config") {
+      const priceLimits = normalizePriceLimits(message.priceLimits);
+      if (message.enabled && message.autoClick && !Object.keys(priceLimits).length) {
+        reply({ error: true });
+        return;
+      }
       const config = {
+        priceLimits,
         enabled: message.enabled === true,
         autoClick: message.enabled === true && message.autoClick === true,
         feedName: typeof message.feedName === "string" ? message.feedName.trim().slice(0, 64) : "",
@@ -438,7 +450,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return true;
     }
     if (message.type === "can-auto-click") {
-      canAutoClick(tabId, sender.tab.windowId, message.foundAt).then(reply, () => reply(false));
+      canAutoClick(tabId, sender.tab.windowId, message.foundAt, message.quote).then(reply, () => reply(false));
       return true;
     }
   }

@@ -16,6 +16,7 @@
   let armedPath = null;
   let enabled = false;
   let autoClick = false;
+  let priceLimits = {};
   let feedName = "";
   let feedSignature = "";
   let feedLabels = [];
@@ -361,7 +362,7 @@
       ? describeTradeQuery(id) : { title: "", filters: "", labels: [] };
     feedLabels = details.labels;
     const state = {
-      type: "feed-tab", available: onTrade, enabled: enabled && onTrade, autoClick,
+      type: "feed-tab", available: onTrade, enabled: enabled && onTrade, autoClick, priceLimits,
       live: livePath.test(location.pathname), search, feedName, canLive: availableSearchAction() !== null,
       title: feedName || details.title, filters: [feedName && details.title, details.filters].filter(Boolean).join(" · "),
     };
@@ -552,7 +553,10 @@
   function applyConfig(config) {
     feedName = config?.feedName ?? "";
     const nextEnabled = config?.enabled === true;
-    const nextAuto = nextEnabled && config.autoClick === true;
+    const nextLimits = normalizePriceLimits(config?.priceLimits);
+    if (tradeCurrencies.some(key => priceLimits[key] !== nextLimits[key])) stop();
+    priceLimits = nextLimits;
+    const nextAuto = nextEnabled && config.autoClick === true && Object.keys(priceLimits).length > 0;
     autoClick = nextAuto;
     if (enabled !== nextEnabled) {
       enabled = nextEnabled;
@@ -561,6 +565,17 @@
     }
     publishFeedTab();
     checkPath();
+  }
+
+  // Match only the structured ask from the same listing. Never infer a
+  // currency from the seller note, the gold fee or a converted site price.
+  function eligibleQuote(id) {
+    const item = candidates.get(id);
+    const quote = typeof poeTradeQuotes !== "undefined" && poeTradeQuotes.get(id);
+    if (!item || item.gone || item.seeded || Date.now() - item.foundAt > 60000
+        || !withinPriceLimit(quote, priceLimits) || !Number.isFinite(quote.receivedAt)
+        || Date.now() - quote.receivedAt > 60000 || quote.receivedAt < item.foundAt - 5000) return null;
+    return quote;
   }
 
   function scheduleClick(id, delay) {
@@ -593,6 +608,8 @@
           return;
         }
 
+        const quote = eligibleQuote(job.id);
+        if (!quote) return;
         const cooldown = validCooldown(savedDelays?.cooldownSeconds)
           ? savedDelays.cooldownSeconds : delayDefaults.cooldownSeconds;
         if (cooldown > 0 && lastAutoClickAt !== null) {
@@ -604,7 +621,7 @@
         // show-listing must never re-arm a rejected or interrupted click.
         attempted.add(job.id);
         const requestedAt = Date.now();
-        const allowed = await chrome.runtime.sendMessage({ type: "can-auto-click", foundAt: job.foundAt });
+        const allowed = await chrome.runtime.sendMessage({ type: "can-auto-click", foundAt: job.foundAt, quote });
         if (!checkPath() || active !== job || !isForeground()
             || Date.now() < pauseUntil || Date.now() < manualFocusUntil || currentConfirmation()) return;
         const currentRow = pending.get(job.id);
@@ -618,7 +635,7 @@
         seen.add(job.id);
         const age = Date.now() - requestedAt;
         if (allowed !== true || age < 0 || age >= 200
-            || isUnavailable(currentRow) || !isForeground()) return;
+            || eligibleQuote(job.id) !== quote || isUnavailable(currentRow) || !isForeground()) return;
         button.click();
         await chrome.storage.local.set({ lastAutoClickAt: Date.now() });
       });
@@ -654,7 +671,7 @@
     const rows = new Map();
     for (const row of getRows()) {
       const id = row.dataset.id;
-      if (!seen.has(id) && (active?.id === id || !attempted.has(id))) rows.set(id, row);
+      if (!seen.has(id) && (active?.id === id || !attempted.has(id)) && eligibleQuote(id)) rows.set(id, row);
     }
 
     for (const id of pending.keys()) {
@@ -676,7 +693,7 @@
   }
 
   function status() {
-    return { enabled, autoClick, feedName, live: livePath.test(location.pathname) };
+    return { enabled, autoClick, priceLimits, feedName, live: livePath.test(location.pathname) };
   }
 
   function currentSearch() {
@@ -745,7 +762,10 @@
   window.addEventListener("blur", disarmOnFocusLoss);
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.origin !== location.origin) return;
-    if (event.data?.type === "poe2-overlay-cells") trackRecentListings();
+    if (event.data?.type === "poe2-overlay-cells") {
+      trackRecentListings();
+      scan();
+    }
     if (["poe2-overlay-query", "poe2-overlay-stats"].includes(event.data?.type)) {
       publishFeedTab();
       refreshFeedDetails();
@@ -818,7 +838,7 @@
           if (enabled === message.enabled) return reply(status());
         }
         const config = await chrome.runtime.sendMessage({
-          type: "save-tab-config", enabled: message.enabled,
+          type: "save-tab-config", enabled: message.enabled, priceLimits: message.priceLimits ?? priceLimits,
           autoClick: message.liveOnly ? false : message.autoClick, feedName: message.feedName ?? feedName,
         });
         if (!config || config.error) return reply({ error: true });

@@ -192,13 +192,64 @@ async function send(type, data) {
   return result;
 }
 
+const priceForm = document.querySelector("#prices");
+const priceFields = document.querySelector("#price-fields");
+const priceStatus = document.querySelector("#price-status");
+const priceInputs = tradeCurrencies.map(key => document.querySelector("#limit-" + key));
+let priceEdited = false;
+
+function readLimits() {
+  if (!priceForm.reportValidity()) return null;
+  const limits = {};
+  for (const [index, input] of priceInputs.entries()) {
+    if (!input.value) continue;
+    if (!Number.isSafeInteger(input.valueAsNumber) || input.valueAsNumber < 1) {
+      priceStatus.textContent = "Enter positive whole numbers only.";
+      return null;
+    }
+    limits[tradeCurrencies[index]] = input.valueAsNumber;
+  }
+  return limits;
+}
+
+priceForm.addEventListener("input", () => {
+  priceEdited = true;
+  priceStatus.textContent = "Unsaved changes. Saved limits still apply.";
+});
+
+async function applyLimits(autoClick, limits) {
+  const state = await send("configure-tab", {
+    enabled: tabState.enabled, autoClick, priceLimits: limits,
+  });
+  priceEdited = false;
+  showStatus(state);
+  priceStatus.textContent = Object.keys(limits).length ? "Limits saved for this tab." : "Limits cleared. Auto-teleport is off.";
+}
+
+priceForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const limits = readLimits();
+  if (!tabState || !limits) return;
+  lockToggles();
+  try {
+    await applyLimits(tabState.autoClick && Object.keys(limits).length > 0, limits);
+  } catch {
+    priceStatus.textContent = "Could not save limits.";
+  } finally {
+    updateToggles();
+  }
+});
+
 function showStatus(state) {
+  if (!priceEdited) priceInputs.forEach((input, i) => {
+    input.value = state.priceLimits?.[tradeCurrencies[i]] ?? "";
+  });
   tabState = state;
   if (document.activeElement !== feedName) feedName.value = state.feedName ?? "";
   updateToggles();
   tabStatus.textContent = !state.enabled ? "Disabled on this tab."
     : !state.live ? "Enabled on this tab. Waiting for Live Search."
-      : state.autoClick ? "Auto-click requires this tab, its window and the Windows overlay to confirm focus."
+      : state.autoClick ? "Auto-teleport is on. Requires browser focus and Windows confirmation."
         : "Manual mode. Review the listing and confirm on the focused button.";
 }
 
@@ -206,12 +257,14 @@ function updateToggles() {
   if (changingAll) return lockToggles();
   enableTab.checked = Boolean(tabState?.enabled);
   toggle.checked = Boolean(tabState?.autoClick);
+  priceFields.disabled = !tabState;
   enableTab.disabled = !tabState;
   toggle.disabled = !tabState?.enabled;
   feedName.disabled = saveFeedName.disabled = !tabState;
 }
 
 function lockToggles() {
+  priceFields.disabled = true;
   enableTab.disabled = true;
   toggle.disabled = true;
   feedName.disabled = saveFeedName.disabled = true;
@@ -273,7 +326,6 @@ enableTab.addEventListener("change", async () => {
 
 toggle.addEventListener("change", async () => {
   const autoClick = toggle.checked;
-  lockToggles();
   try {
     if (autoClick && !form.checkValidity()) {
       autoclickSettings.open = true;
@@ -281,11 +333,19 @@ toggle.addEventListener("change", async () => {
       return;
     }
 
+    const limits = autoClick ? readLimits() : null;
+    if (autoClick && !limits) return;
+    if (autoClick && !Object.keys(limits).length) {
+      priceStatus.textContent = "Set at least one maximum before enabling auto-teleport.";
+      return;
+    }
+    lockToggles();
     if (autoClick && !await saveDelays()) {
       autoclickSettings.open = true;
       return;
     }
-    showStatus(await send("configure-tab", { enabled: true, autoClick }));
+    if (autoClick) await applyLimits(true, limits);
+    else showStatus(await send("configure-tab", { enabled: true, autoClick: false }));
   } catch {
     tabStatus.textContent = "This tab is unavailable. Reload the page and reopen the extension.";
   } finally {

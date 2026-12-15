@@ -8,7 +8,7 @@ PoE2 Trade Helper is built to help you buy contested items in Path of Exile 2 be
 
 - **Fast travel to the seller.** Select **Travel to Hideout** in the overlay to open the listing and focus its travel button in your browser. Click the button, press **Enter**, or bind a key for **Travel to Hideout** and **Teleport anyway?**. In the default manual mode, a fresh listing can also select its trade tab without bringing the browser window to the foreground.
 - **Shop highlight ready as you travel.** If the listing includes grid coordinates, the helper prepares the highlight as soon as you trigger travel. A red outline marks the item’s clickable area in Ange’s shop for five seconds once the game is in focus.
-- **Optional auto-click.** Enable it per tab to click the travel button automatically while that tab and its browser window are active. The matching Windows native host must confirm that Chrome or Edge is in the foreground before each click. Losing focus cancels queued clicks. A missing or late confirmation (200 ms or more) skips the click. Set a fixed or random delay and a minimum interval between clicks. **Do not disturb** temporarily pauses automatic actions across the browser profile’s trade tabs.
+- **Optional auto-teleport.** Set an inclusive maximum for Exalted, Divine and Chaos Orbs separately on each tab. The helper uses the listing’s asking price without modifying site filters or sending extra trade requests. The matching Windows native host must confirm that Chrome or Edge is in the foreground before each click. Losing focus cancels queued clicks. A missing or late confirmation (200 ms or more) skips the click. Set a fixed or random delay and a minimum interval between clicks. **Do not disturb** temporarily pauses automatic actions across the browser profile’s trade tabs.
 - **One feed for multiple searches.** Each enabled trade tab gets a collapsible group with a filter summary and an optional custom name. Start or stop Live Search and clear individual groups from the overlay. Move, resize, or adjust the opacity of the feed to fit your game layout.
 - **Item previews at a glance.** See the asking price, gold fee, and listing age. Hover over a listing to see the item card with artwork, properties, modifiers, and, when available, modifier tiers and weapon stats. Unavailable listings drop out of the feed, and listings expire after 60 seconds.
 
@@ -27,6 +27,12 @@ Use **Enable all Live Search tabs** in the extension menu to enable the helper o
 To update, quit the overlay from its tray menu, extract the new release over the existing files, reload the browser extension, and reopen the overlay. If the browser asks for access to `pathofexile2.com`, grant it. Enable the trade tabs again after reloading the extension.
 
 Keep Live Search sound enabled for faster tab switching. Any new audio on an enabled Live Search tab can select it within its browser window. New rows still trigger selection when alerts overlap or sound is off. Automatic selection never raises a background window. A gold outline shows which button has keyboard focus. Sound alone cannot trigger a purchase or identify an item.
+
+## Set price limits
+
+In the extension popup or **Recent Listings** settings, select the trade tab and enter positive whole numbers. **Save limits** stores them for that tab in the current browser session. Blank currencies are skipped. With a Divine limit of 20, a listing at 20 Divine qualifies and one at 21 does not. There is no currency conversion. Missing or unsupported prices never trigger automatic travel.
+
+Turn on **Auto-teleport** separately when ready. Turning it off keeps the limits. Clearing and saving all three fields turns it off too. Price limits apply only to automatic travel. You can still see and manually select any listing. The Windows overlay must be connected and the trade tab must be in the foreground.
 
 ## Set up the shop highlight
 

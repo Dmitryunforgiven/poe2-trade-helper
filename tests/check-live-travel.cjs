@@ -28,6 +28,8 @@ let now = 10000;
 let lock = Promise.resolve();
 const stored = { delays: { minDelay: 250, maxDelay: 250, cooldownSeconds: 0 } };
 const notices = [];
+const quotes = new Map();
+const defaultLimits = { exalted: 20, divine: 20, chaos: 20 };
 const document = {
   body: { closest: () => null },
   visibilityState: "visible",
@@ -40,6 +42,7 @@ const document = {
 const context = vm.createContext({
   location,
   document,
+  poeTradeQuotes: quotes,
   Date: { now: () => now },
   navigator: {
     locks: {
@@ -62,7 +65,7 @@ const context = vm.createContext({
       async sendMessage(message) {
         if (message.type === "get-tab-config") return tabConfig;
         if (message.type === "save-tab-config") {
-          tabConfig = { enabled: message.enabled, autoClick: message.enabled && message.autoClick };
+          tabConfig = { priceLimits: message.priceLimits, enabled: message.enabled, autoClick: message.enabled && message.autoClick };
           return tabConfig;
         }
         if (message.type === "can-auto-click") {
@@ -104,10 +107,11 @@ function configure(enabled, autoClick = false, range = { minDelay: 250, maxDelay
     stored.delays = { ...stored.delays, ...range };
     onStorage({ delays: { newValue: stored.delays } }, "local");
   }
-  return new Promise((resolve) => onMessage({ type: "configure-tab", enabled, autoClick }, {}, resolve));
+  return new Promise((resolve) => onMessage({ type: "configure-tab", enabled, autoClick, priceLimits: defaultLimits }, {}, resolve));
 }
 
 function listing(id, label = "Travel to Hideout") {
+  quotes.set(id, { currency: "exalted", amount: 1, receivedAt: now });
   let row;
   const button = {
     textContent: label,
@@ -668,6 +672,8 @@ async function test() {
   assert.equal(document.activeElement, searchField);
   document.activeElement = document.body;
 
+  await checkPrices();
+
   const bulk = enabled => new Promise(resolve => onMessage({
     type: "configure-tab", liveOnly: true, enabled, autoClick: true,
   }, {}, resolve));
@@ -690,6 +696,57 @@ async function test() {
   await checkPerTabConfiguration();
   await checkPopupWithoutCommands();
   console.log("Live Search behavior checks passed.");
+}
+
+async function checkPrices() {
+  const limits = (priceLimits, autoClick = true) => new Promise(resolve => onMessage({
+    type: "configure-tab", enabled: true, autoClick, priceLimits,
+  }, {}, resolve));
+  const price = (id, currency, amount) => quotes.set(id, { currency, amount, receivedAt: now });
+  const add = (id, currency, amount) => {
+    const row = listing(id);
+    rows.unshift(row);
+    if (currency) price(id, currency, amount);
+    else quotes.delete(id);
+    observe();
+    return row.button;
+  };
+  await limits(defaultLimits, false);
+  const manual = add("manual-only", "divine", 20);
+  await advance(500);
+  assert.equal(document.activeElement, manual);
+  await limits(defaultLimits);
+  for (const currency of ["exalted", "divine", "chaos"]) {
+    for (const amount of [19, 20, 21, 0, -1, 1.5]) {
+      const button = add(currency + amount, currency, amount);
+      await advance(500);
+      assert.equal(button.clicks, Number(amount === 19 || amount === 20), currency + " " + amount);
+    }
+  }
+  assert.equal(manual.clicks, 0);
+  await limits({ divine: 20 });
+  const skipped = add("blank-limit", "chaos", 1);
+  const unknown = add("unsupported", "mirror", 1);
+  const unpriced = add("no-price");
+  const stale = add("stale-quote", "divine", 1);
+  quotes.get("stale-quote").receivedAt = now - 61000;
+  const pending = add("price-increased", "divine", 20);
+  price("price-increased", "divine", 21);
+  await advance(500);
+  assert.equal(skipped.clicks + unknown.clicks + unpriced.clicks + stale.clicks + pending.clicks, 0);
+  price("no-price", "divine", 20);
+  events.get("message")({ source: context.window, origin: location.origin, data: { type: "poe2-overlay-cells" } });
+  await advance(500);
+  assert.equal(unpriced.clicks, 1, "late price wakes an eligible row");
+  const changing = add("price-during-approval", "divine", 20);
+  beforePermission = () => price("price-during-approval", "divine", 21);
+  await advance(500);
+  beforePermission = null;
+  assert.equal(changing.clicks, 0);
+  const reduced = add("limit-lowered", "divine", 20);
+  await limits({ divine: 19 });
+  await advance(500);
+  assert.equal(reduced.clicks, 0);
 }
 
 async function checkPerTabConfiguration() {
@@ -729,6 +786,7 @@ async function checkPerTabConfiguration() {
   };
   const workerContext = vm.createContext({ chrome, Date, setTimeout, clearTimeout });
   vm.runInContext(fs.readFileSync(path.join(extension, "background.js"), "utf8"), workerContext);
+  vm.runInContext(scripts[0], workerContext);
   function call(id, message) {
     return new Promise((resolve) => {
       for (const listener of listeners) listener(message, { tab: { id, windowId: 7 }, frameId: 0 }, resolve);
@@ -738,15 +796,19 @@ async function checkPerTabConfiguration() {
   await call(4, { type: "save-tab-config", enabled: true, autoClick: false });
   assert.equal((await call(4, { type: "get-tab-config" })).autoClick, false);
   assert.equal((await call(5, { type: "get-tab-config" })).enabled, false);
-  await call(4, { type: "save-tab-config", enabled: true, autoClick: true });
-  await call(5, { type: "save-tab-config", enabled: true, autoClick: true });
-  assert.equal(await call(4, { type: "can-auto-click", foundAt: Date.now() }), false);
+  assert.equal((await call(4, { type: "save-tab-config", enabled: true, autoClick: true })).error, true);
+  await call(4, { type: "save-tab-config", enabled: true, autoClick: true, priceLimits: { exalted: 20 } });
+  await call(5, { type: "save-tab-config", enabled: true, autoClick: true, priceLimits: defaultLimits });
+  assert.equal(await call(4, { type: "can-auto-click", quote: { currency: "exalted", amount: 20 }, foundAt: Date.now() }), false);
   browserFocused = true;
-  assert.equal(await call(4, { type: "can-auto-click", foundAt: Date.now() }), false);
+  assert.equal(await call(4, { type: "can-auto-click", quote: { currency: "exalted", amount: 20 }, foundAt: Date.now() }), false);
   permitted = true;
-  assert.equal(await call(4, { type: "can-auto-click", foundAt: Date.now() }), true);
-  assert.equal(await call(5, { type: "can-auto-click", foundAt: Date.now() }), false);
-  const check = { type: "can-auto-click", foundAt: Date.now() };
+  assert.equal(await call(4, { type: "can-auto-click", quote: { currency: "exalted", amount: 20 }, foundAt: Date.now() }), true);
+  assert.equal(await call(5, { type: "can-auto-click", quote: { currency: "exalted", amount: 20 }, foundAt: Date.now() }), false);
+  const check = { type: "can-auto-click", quote: { currency: "exalted", amount: 20 }, foundAt: Date.now() };
+  assert.equal(await call(4, { ...check, quote: { currency: "exalted", amount: 21 } }), false);
+  assert.equal(await call(4, { ...check, quote: { currency: "chaos", amount: 1 } }), false);
+  assert.equal(await call(4, { ...check, quote: undefined }), false);
   ignoreCheck = true;
   assert.equal(await call(4, check), false, "missing native response must time out closed");
   ignoreCheck = false;
@@ -869,9 +931,9 @@ async function checkPopupWithoutCommands() {
     },
     tabs: {
       async query() { return [{ id: 8 }]; },
-      async sendMessage(id, { type, enabled, autoClick }) {
+      async sendMessage(id, { type, enabled, autoClick, priceLimits }) {
         requests.push({ id, type });
-        if (type === "configure-tab") config = { ...config, enabled, autoClick };
+        if (type === "configure-tab") config = { ...config, enabled, autoClick, priceLimits: priceLimits ?? config.priceLimits };
         return config;
       },
     },
@@ -933,7 +995,13 @@ async function checkPopupWithoutCommands() {
   form.valid = true;
   toggle.checked = true;
   await toggle.change();
+  assert.equal(toggle.checked, false);
+  assert.match(elements.get("#price-status").textContent, /at least one/);
+  elements.get("#limit-divine").value = "20";
+  toggle.checked = true;
+  await toggle.change();
   assert.equal(toggle.checked, true);
+  assert.deepEqual({ ...config.priceLimits }, { divine: 20 });
   toggle.checked = false;
   await toggle.change();
   assert.equal(toggle.checked, false);
