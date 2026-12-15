@@ -43,3 +43,7 @@ Turn on **Auto-teleport** separately when ready. Turning it off keeps the limits
 If listings stop appearing, use **Reconnect trade tabs** and **Check overlay connection** in the extension popup.
 
 Before enabling auto-click, review the [Grinding Gear Games Terms of Use](https://pathofexile2.com/legal/terms-of-use-and-privacy-policy).
+
+## Offline tests
+
+See the [scenario matrix and expected results](tests/SCENARIOS.md). Run the browser simulations with `node --test tests/scenarios.test.cjs`. For the full Windows suite, use `node tests/run.cjs path/to/Poe2GridOverlay.exe` with the matching build or `node tests/run.cjs` with .NET 9 and restored win-x64 dependencies.

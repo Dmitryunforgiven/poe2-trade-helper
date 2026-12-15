@@ -135,6 +135,9 @@ async function nativePipe() {
   };
   for (const message of [
     { kind: "mark", startedAt, x: 4, y: 8, w: 1, h: 4 },
+    { kind: "mark", startedAt: startedAt - 10000, x: 4, y: 8, w: 1, h: 4 },
+    { kind: "mark", startedAt, x: 23, y: 0, w: 2, h: 1 },
+    { kind: "mark", startedAt, x: -1, y: 0, w: 1, h: 1 },
     { kind: "ping" },
     { kind: "foreground", browser: "unknown", requestId: "test" },
     { kind: "feed", tabs: [], listings: [] },
@@ -167,7 +170,8 @@ async function nativePipe() {
     });
   });
   assert.deepEqual(messages.find(m => m.kind === "foreground"), { kind: "foreground", requestId: "test", allowed: false });
-  for (const kind of ["mark", "ping", "feed", "control-result"]) {
+  assert.deepEqual(messages.filter(m => m.kind === "mark").map(m => m.delivered), [true, false, false, false]);
+  for (const kind of ["ping", "feed", "control-result"]) {
     assert.equal(messages.find((message) => message.kind === kind)?.delivered, true);
   }
   assert.deepEqual(messages.find(({ kind }) => kind === "open-listing").listing, listing);

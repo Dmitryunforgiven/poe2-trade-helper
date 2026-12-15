@@ -1007,6 +1007,26 @@ async function checkPopupWithoutCommands() {
   assert.equal(toggle.checked, false);
   assert.deepEqual(requests.map(({ type }) => type),
     ["status", "configure-tab", "configure-tab", "configure-tab"]);
+  const prices = elements.get("#prices");
+  const save = () => prices.submit({ preventDefault() {} });
+  for (const invalid of ["0", "-1", "1.5", "9007199254740992"]) {
+    elements.get("#limit-chaos").value = invalid;
+    await save();
+    assert.equal(requests.length, 4);
+    assert.deepEqual({ ...config.priceLimits }, { divine: 20 });
+  }
+  elements.get("#limit-chaos").value = "5";
+  elements.get("#limit-exalted").value = "100";
+  await save();
+  assert.deepEqual({ ...config.priceLimits }, { divine: 20, chaos: 5, exalted: 100 });
+  assert.equal(toggle.checked, false);
+  toggle.checked = true;
+  await toggle.change();
+  assert.equal(toggle.checked, true);
+  for (const key of ["chaos", "divine", "exalted"]) elements.get("#limit-" + key).value = "";
+  await save();
+  assert.deepEqual({ ...config.priceLimits }, {});
+  assert.equal(toggle.checked, false);
   const all = elements.get("#toggle-live-tabs");
   config.live = true;
   assert.equal(all.textContent, "Enable all Live Search tabs");
