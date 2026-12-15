@@ -612,6 +612,62 @@ async function test() {
   assert.equal(document.activeElement, onActivation.button);
   assert.equal(onActivation.button.clicks, 0);
 
+  // A background search can keep a previously focused button in the DOM.
+  focused = false;
+  document.visibilityState = "hidden";
+  events.get("visibilitychange")();
+  await advance(180000);
+  const fresh = listing("listed-just-now");
+  rows.unshift(fresh);
+  observe();
+  await advance(2000);
+  focused = true;
+  document.visibilityState = "visible";
+  events.get("visibilitychange")();
+  assert.equal(document.activeElement === fresh.button, true, "activation left focus on the three-minute-old listing");
+  document.activeElement = onActivation.button;
+  events.get("focus")();
+  assert.equal(document.activeElement === fresh.button, true, "a connected button is not proof of keyboard focus");
+  document.activeElement = onActivation.button;
+  events.get("focusin")({ target: onActivation.button });
+  await Promise.resolve();
+  assert.equal(document.activeElement, fresh.button, "late focus restoration must not select the previous listing");
+  events.get("pointerdown")({ isTrusted: true });
+  document.activeElement = onActivation.button;
+  events.get("focusin")({ target: onActivation.button });
+  await Promise.resolve();
+  assert.equal(document.activeElement, onActivation.button, "respect an explicit choice");
+  assert.equal(onActivation.button.clicks + fresh.button.clicks, 0);
+
+  const stillLoading = listing("new-button-loading");
+  stillLoading.button.disabled = true;
+  rows.unshift(stillLoading);
+  observe();
+  assert.notEqual(document.activeElement, onActivation.button, "do not leave Enter on an old listing during loading");
+  stillLoading.button.disabled = false;
+  observe();
+  assert.equal(document.activeElement, stillLoading.button);
+  assert.equal(stillLoading.button.clicks, 0);
+
+  focused = false;
+  document.visibilityState = "hidden";
+  events.get("visibilitychange")();
+  const waitingForPaint = listing("visible-after-activation");
+  waitingForPaint.button.getClientRects = () => [];
+  rows.unshift(waitingForPaint);
+  // Activate before the mutation observer reports the new row.
+  focused = true;
+  document.visibilityState = "visible";
+  events.get("visibilitychange")();
+  assert.notEqual(document.activeElement, stillLoading.button);
+  waitingForPaint.button.getClientRects = () => [{}];
+  await advance(100);
+  assert.equal(document.activeElement, waitingForPaint.button);
+  document.activeElement = searchField;
+  events.get("focus")();
+  assert.equal(document.activeElement, searchField);
+  document.activeElement = document.body;
+
   const bulk = enabled => new Promise(resolve => onMessage({
     type: "configure-tab", liveOnly: true, enabled, autoClick: true,
   }, {}, resolve));

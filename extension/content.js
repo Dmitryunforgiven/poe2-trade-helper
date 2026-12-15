@@ -23,6 +23,7 @@
   let wasForeground = false;
   let lostFocusAt = -1;
   let focusRetry = null;
+  let restoreFocusUntil = 0;
   let pauseUntil = 0;
   let shownListing = null;
   let newestAction = null;
@@ -177,7 +178,21 @@
     if (row) trackManualTravel(row, button);
   }, true);
 
+  // A deliberate mouse or keyboard selection takes priority over restoration.
+  document.addEventListener("pointerdown", (event) => {
+    if (event.isTrusted) restoreFocusUntil = 0;
+  }, true);
+  document.addEventListener("focusin", (event) => {
+    if (Date.now() >= restoreFocusUntil || !pendingFocus || event.target === pendingFocus.button
+        || !event.target?.closest?.("button.direct-btn")) return;
+    // Chrome can restore the old button after visibilitychange and window focus.
+    Promise.resolve().then(() => {
+      if (Date.now() < restoreFocusUntil && document.activeElement === event.target) focusAfterActivation();
+    });
+  }, true);
+
   document.addEventListener("keydown", (event) => {
+    if (event.isTrusted && event.key === "Tab") restoreFocusUntil = 0;
     if (!event.repeat && event.code === travelKeyDown) travelKeyDown = "";
     if (!enabled || !livePath.test(location.pathname)) return;
     const enter = event.key === "Enter";
@@ -312,6 +327,7 @@
         feed.push({ id, foundAt: candidate.foundAt, state, seeded: candidate.seeded, ...detail });
       }
     }
+    clearStaleTravelFocus(rows.values().next().value);
     if (actionableListings.length) {
       actionableListings.sort((a, b) => b.foundAt - a.foundAt);
       const [newest, ...alternatives] = actionableListings;
@@ -391,6 +407,21 @@
     return Boolean(row && !isUnavailable(row) && (getTravelButton(row, false) || getDemandButton(row, false)));
   }
 
+  function clearStaleTravelFocus(top) {
+    const entry = top && candidates.get(top.dataset.id);
+    if (!entry || entry.seeded || entry.gone) return;
+    if (!isForeground() || Date.now() < manualFocusUntil || Date.now() < pauseUntil
+        || currentConfirmation() || isEditing()) return;
+    const previous = document.activeElement?.closest?.("button.direct-btn");
+    const previousRow = previous?.closest(rowSelector);
+    if (!previousRow || getTravelButton(previousRow, false) !== previous) return;
+    if (top === previousRow || (entry.hadAction && (getTravelButton(top) || getDemandButton(top)))) return;
+    // The top result has arrived but its action is still loading.
+    if (pendingFocus?.request.id === previousRow.dataset.id) pendingFocus = null;
+    if (shownListing?.id === previousRow.dataset.id) shownListing = null;
+    previous.blur();
+  }
+
   function focusTravelButton(row) {
     if (!isForeground() || !row || isUnavailable(row)) return null;
     const button = getDemandButton(row) || getTravelButton(row);
@@ -417,6 +448,7 @@
   // when the next paint does not cause a DOM mutation.
   function rememberFocus(request, button) {
     pendingFocus = { request, button, retries: 0 };
+    restoreFocusUntil = Date.now() + 1500;
     if (focusRetry !== null) clearTimeout(focusRetry);
     focusRetry = null;
     if (!button) retryFocus();
@@ -432,13 +464,16 @@
   }
 
   function onActivation() {
-    // The row may already exist by the time Chrome activates the sounding tab.
-    // Do not wait for the worker's batched show-listing round trip.
-    if (newestAction && newestAction.id !== shownListing?.id
-        && Date.now() - newestAction.foundAt < 1500 && Date.now() >= manualFocusUntil) {
-      focusFreshListing(newestAction);
+    if (enabled && isForeground() && livePath.test(location.pathname)) {
+      trackRecentListings();
+      restoreFocusUntil = Date.now() + 1500;
+      // Use the full lifetime of a live candidate. The worker may have already
+      // shown it while this tab was hidden, or its message may never arrive.
+      if (newestAction && newestAction.id !== shownListing?.id && Date.now() >= manualFocusUntil
+          && getCandidateRow(newestAction)) focusFreshListing(newestAction);
+      focusAfterActivation();
+      clearStaleTravelFocus(getRows()[0]);
     }
-    focusAfterActivation();
     scan();
   }
 
@@ -449,12 +484,16 @@
       pendingFocus = null;
       return;
     }
-    if (currentConfirmation()?.button || (!request.manual && isEditing())) return;
-    if (button && button.isConnected !== false) return;
-    if (button && document.activeElement && document.activeElement !== document.body) return;
+    if (currentConfirmation()?.button || isEditing()) return;
+    const activeElement = document.activeElement;
+    if (button && activeElement === button && button.isConnected !== false) return;
+    if (button && activeElement && activeElement !== document.body
+        && (Date.now() >= restoreFocusUntil || !activeElement.closest?.("button.direct-btn"))) return;
+    if (button && button.isConnected !== false && Date.now() >= restoreFocusUntil) return;
     const row = getCandidateRow(request, request.manual);
     if (!row) return;
     pendingFocus.button = focusTravelButton(row);
+    if (pendingFocus.button) row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     if (!pendingFocus.button) retryFocus();
   }
 
