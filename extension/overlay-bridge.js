@@ -166,11 +166,15 @@ function matchingTradeMods(mods, labels, card) {
     for (const cell of event.data.cells.slice(0, 100)) {
       if (!cell || typeof cell.id !== "string" || !/^[a-f0-9]{64}$/i.test(cell.id)) continue;
       // Invalidate a prior quote even when a new response has no usable price.
+      const previous = poeTradeQuotes.get(cell.id);
       poeTradeQuotes.delete(cell.id);
       if (cell.quote && typeof cell.quote.currency === "string" && Number.isFinite(cell.quote.amount)) {
-        poeTradeQuotes.set(cell.id, {
-          amount: cell.quote.amount, currency: cell.quote.currency, receivedAt: Date.now(),
-        });
+        // An in-flight authorization checks identity to detect even a change and reversal.
+        const { amount, currency } = cell.quote;
+        const quote = previous?.amount === amount && previous.currency === currency
+          ? previous : { amount, currency };
+        quote.receivedAt = Date.now();
+        poeTradeQuotes.set(cell.id, quote);
       }
       if (typeof cell.name === "string" && cell.name.trim()) {
         poeTradeListingDetails.set(cell.id, {

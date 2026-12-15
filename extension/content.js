@@ -169,6 +169,8 @@
       endConfirmation();
       const until = Date.now() + confirmationGrace;
       confirmation = { id: row.dataset.id, path: location.pathname, original: button, until };
+      attempted.add(row.dataset.id);
+      clearPending();
     }
   }
 
@@ -544,6 +546,8 @@
     if (armedPath !== path) {
       stop();
       armedPath = path;
+      // A delayed show-listing can clear seen after a settings change.
+      for (const item of candidates.values()) item.existingAtArm = true;
       wasForeground = isForeground();
       for (const row of getRows()) seen.add(row.dataset.id);
     }
@@ -572,7 +576,7 @@
   function eligibleQuote(id) {
     const item = candidates.get(id);
     const quote = typeof poeTradeQuotes !== "undefined" && poeTradeQuotes.get(id);
-    if (!item || item.gone || item.seeded || Date.now() - item.foundAt > 60000
+    if (!item || item.gone || item.seeded || item.existingAtArm || Date.now() - item.foundAt > 60000
         || !withinPriceLimit(quote, priceLimits) || !Number.isFinite(quote.receivedAt)
         || Date.now() - quote.receivedAt > 60000 || quote.receivedAt < item.foundAt - 5000) return null;
     return quote;

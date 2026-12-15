@@ -17,6 +17,7 @@ function run(command, args, marker, timeout = 30000) {
 }
 
 require("./scenarios.test.cjs");
+require("./races.test.cjs");
 
 test("R01 · Extension regression suite including popup, timing, tab recovery and focus", () => {
   run(process.execPath, ["tests/check-live-travel.cjs"], "Live Search behavior checks passed.");

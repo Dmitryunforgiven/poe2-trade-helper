@@ -46,4 +46,4 @@ Before enabling auto-click, review the [Grinding Gear Games Terms of Use](https:
 
 ## Offline tests
 
-See the [scenario matrix and expected results](tests/SCENARIOS.md). Run the browser simulations with `node --test tests/scenarios.test.cjs`. For the full Windows suite, use `node tests/run.cjs path/to/Poe2GridOverlay.exe` with the matching build or `node tests/run.cjs` with .NET 9 and restored win-x64 dependencies.
+See the [scenario matrix and expected results](tests/SCENARIOS.md). Run the browser simulations with `node --test tests/scenarios.test.cjs tests/races.test.cjs`. For the full Windows suite, use `node tests/run.cjs path/to/Poe2GridOverlay.exe` with the matching build or `node tests/run.cjs` with .NET 9 and restored win-x64 dependencies.
