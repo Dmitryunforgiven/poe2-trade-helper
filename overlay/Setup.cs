@@ -173,7 +173,7 @@ internal sealed class Setup : Form
             return false;
         }
         status.Text = $"Listing received ({command.X}, {command.Y}, {command.W}×{command.H}). Waiting for game focus.";
-        preview.ShowCell(command.Cell, command.StartedAt);
+        preview.ShowCell(command.Cell, command.StartedAt, command.Price);
         return true;
     }
 
@@ -247,7 +247,7 @@ internal sealed class Setup : Form
         }
         int height = Math.Min(4, calibration.Rows);
         var testCell = new Cell(Math.Min(4, calibration.Columns - 1), Math.Min(8, calibration.Rows - height), 1, height);
-        preview.ShowCell(testCell, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        preview.ShowCell(testCell, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "20 divine");
         status.Text = "Switch to the game to see the five-second test highlight.";
     }
 

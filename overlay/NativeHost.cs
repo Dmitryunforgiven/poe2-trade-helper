@@ -6,7 +6,7 @@ namespace Poe2GridOverlay;
 
 internal sealed record OverlayCommand(string Kind, int X, int Y, int W, int H, long StartedAt,
     FeedListing[]? Listings = null, string? Route = null, string? Browser = null, FeedTab[]? Tabs = null,
-    BrowserSettings? Settings = null, string? RequestId = null, string? Error = null)
+    BrowserSettings? Settings = null, string? RequestId = null, string? Error = null, string? Price = null)
 {
     public Cell Cell => new(X, Y, W, H);
     public bool IsFeed => Kind == "feed" && Tabs is { Length: <= 100 } && Listings is { Length: <= 40 };

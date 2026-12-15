@@ -35,6 +35,7 @@ internal static class Program
     {
         ApplicationConfiguration.Initialize();
         Directory.CreateDirectory(directory);
+        Highlight.SavePreview(Path.Combine(directory, "highlight.png"));
         using var feed = new ListingFeed();
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         feed.Size = new Size(590, 545);
@@ -105,7 +106,7 @@ internal static class Program
         {
             var listening = NativeHost.ListenAsync(command =>
             {
-                if (command.Kind == "mark" && command.Cell == new Cell(4, 8, 1, 4)
+                if (command.Kind == "mark" && command.Price == "3 exalted" && command.Cell == new Cell(4, 8, 1, 4)
                     && NativeHost.IsCurrentCommand(command, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                 {
                     received = true;
@@ -142,7 +143,7 @@ internal static class Program
         var sample = new Cell(4, 8, 1, 4);
         var restored = System.Text.Json.JsonSerializer.Deserialize<Calibration>(
             System.Text.Json.JsonSerializer.Serialize(grid));
-        return grid.IsValid() && restored == grid
+        return Highlight.VerifyLayout() && grid.IsValid() && restored == grid
             && grid.Project(sample, desktop, "PathOfExileSteam") == new Rectangle(2240, 650, 50, 200)
             && grid.Project(new(11, 11, 2, 1), desktop, "PathOfExileSteam") is null
             && grid.Project(sample, new Rectangle(0, 0, 1280, 720), "PathOfExileSteam") is null

@@ -141,7 +141,10 @@ function matchingTradeMods(mods, labels, card) {
     if (!travel || !cells.has(travel.id) || Date.now() - travel.startedAt > 1500) return;
     const { id, startedAt } = travel;
     travel = null;
-    send({ type: "overlay-mark", startedAt, ...cells.get(id) });
+    const quote = poeTradeQuotes.get(id);
+    const price = quote?.amount > 0 && quote.currency.trim()
+      ? quote.amount + " " + quote.currency.trim() : "";
+    send({ type: "overlay-mark", startedAt, ...cells.get(id), price });
   }
 
   window.addEventListener("message", (event) => {

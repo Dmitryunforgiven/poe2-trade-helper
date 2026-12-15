@@ -97,11 +97,14 @@ async function browserBridge() {
   assert.equal(fetches, 1);
   assert.deepEqual(messages, []);
   listeners.click({ target: new Element() });
-  assert.deepEqual(messages, [{ type: "overlay-mark", startedAt: 10000, x: 4, y: 8, w: 1, h: 4 }]);
+  assert.deepEqual(messages, [{ type: "overlay-mark", startedAt: 10000, price: "", x: 4, y: 8, w: 1, h: 4 }]);
+  await window.fetch(response.url);
+  await new Promise(setImmediate);
   button.textContent = "In demand. Teleport anyway?";
   listeners.click({ target: new Element() });
   assert.equal(messages.length, 2);
   assert.equal(messages[1].type, "overlay-mark");
+  assert.equal(messages[1].price, "3 exalted");
   button.textContent = "Direct Whisper";
   listeners.click({ target: new Element() });
   assert.equal(messages.length, 2);
@@ -134,7 +137,7 @@ async function nativePipe() {
     child.stdin.write(Buffer.concat([header, body]));
   };
   for (const message of [
-    { kind: "mark", startedAt, x: 4, y: 8, w: 1, h: 4 },
+    { kind: "mark", price: "3 exalted", startedAt, x: 4, y: 8, w: 1, h: 4 },
     { kind: "mark", startedAt: startedAt - 10000, x: 4, y: 8, w: 1, h: 4 },
     { kind: "mark", startedAt, x: 23, y: 0, w: 2, h: 1 },
     { kind: "mark", startedAt, x: -1, y: 0, w: 1, h: 1 },

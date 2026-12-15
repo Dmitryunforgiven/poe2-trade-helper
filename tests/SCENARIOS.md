@@ -7,7 +7,7 @@
 На Windows x64 с Node.js 24 и собранным приложением можно запустить все проверки одной командой. Укажи путь к проверяемому EXE.
 
 ```powershell
-node tests/run.cjs dist/v1.15.1/overlay/Poe2GridOverlay.exe
+node tests/run.cjs dist/v1.16.0/overlay/Poe2GridOverlay.exe
 ```
 
 Чтобы собрать приложение из текущих исходников, используй .NET SDK 9 и заранее восстановленные зависимости для win-x64. Если SDK установлен вне PATH, задай путь к dotnet.exe в переменной DOTNET_EXE. Команда без аргумента вызывает dotnet publish с флагом --no-restore.

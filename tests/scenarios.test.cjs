@@ -72,7 +72,8 @@ for (const currency of ["exalted", "divine", "chaos"]) {
     assert.deepEqual(b.clicks.map(c => c.row), [low.dataset.id, exact.dataset.id]);
     assert.ok(b.clicks.every(c => c.focused));
     assert.equal(b.state.fetches, 3);
-    assert.deepEqual(b.packets.filter(p => p.kind === "mark").map(p => [p.x, p.y]), [[2, 3], [2, 3]]);
+    assert.deepEqual(b.packets.filter(p => p.kind === "mark").map(p => [p.x, p.y, p.price]),
+      [[2, 3, "19 " + currency], [2, 3, "20 " + currency]]);
   });
 }
 
@@ -291,6 +292,7 @@ test("S17 · A late grid response repairs an empty highlight only within the tra
   assert.equal(b.packets.at(-1).kind, "clear");
   await t.quote(row, 10);
   await b.advance(50);
+  assert.equal(b.packets.find(p => p.kind === "mark").price, "10 divine");
   const next = await t.add();
   next.button.click();
   await b.advance(1600);

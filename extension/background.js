@@ -398,7 +398,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       } else {
         const { x, y, w, h, startedAt } = message;
         recordOverlay("Coordinates found. Waiting for the overlay.");
-        getOverlayPort().postMessage({ kind: "mark", x, y, w, h, startedAt });
+        const price = typeof message.price === "string" && message.price.length <= 60 ? message.price : "";
+        getOverlayPort().postMessage({ kind: "mark", x, y, w, h, startedAt, price });
       }
     } catch {
       overlayPort = null;
@@ -464,7 +465,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if ((message.type !== "overlay-test" && message.type !== "overlay-demo") || sender.tab) return;
   const command = message.type === "overlay-demo"
-    ? { kind: "mark", x: 4, y: 8, w: 1, h: 4, startedAt: Date.now() }
+    ? { kind: "mark", price: "20 divine", x: 4, y: 8, w: 1, h: 4, startedAt: Date.now() }
     : { kind: "ping" };
   chrome.runtime.sendNativeMessage(overlayHost, command, (result) => {
     const error = chrome.runtime.lastError;
