@@ -22,6 +22,7 @@ let rows = [];
 let liveControl = null;
 let focused = true;
 let windowFocused = true;
+let beforePermission;
 let tabConfig = { enabled: false, autoClick: false };
 let now = 10000;
 let lock = Promise.resolve();
@@ -64,7 +65,10 @@ const context = vm.createContext({
           tabConfig = { enabled: message.enabled, autoClick: message.enabled && message.autoClick };
           return tabConfig;
         }
-        if (message.type === "can-auto-click") return windowFocused && tabConfig.enabled && tabConfig.autoClick;
+        if (message.type === "can-auto-click") {
+          beforePermission?.();
+          return windowFocused && tabConfig.enabled && tabConfig.autoClick;
+        }
         notices.push(message);
       },
     },
@@ -380,6 +384,7 @@ async function test() {
   assert.equal(afterResume.button.clicks, 1);
   assert.equal(insidePause.button.clicks + pendingPause.button.clicks, 0);
 
+  stored.delays.cooldownSeconds = 0;
   const unfocusedBrowser = listing("browser-window-in-background");
   rows.unshift(unfocusedBrowser);
   observe();
@@ -387,6 +392,47 @@ async function test() {
   await advance(250);
   assert.equal(unfocusedBrowser.button.clicks, 0);
   windowFocused = true;
+  const rejected = notices.find(item => item.id === unfocusedBrowser.dataset.id);
+  message("show-listing", undefined, { ...rejected, autoEligible: true });
+  await advance(300);
+  assert.equal(unfocusedBrowser.button.clicks, 0, "delayed selection cannot retry a denied click");
+
+  let permissionChecks = 0;
+  const interrupted = listing("lost-focus-during-permission");
+  rows.unshift(interrupted);
+  observe();
+  const interruptedNotice = notices.find(item => item.id === interrupted.dataset.id);
+  beforePermission = () => {
+    permissionChecks++;
+    // The browser may dispatch blur before hasFocus() reflects the change.
+    events.get("blur")();
+    events.get("focus")();
+  };
+  await advance(250);
+  beforePermission = null;
+  assert.equal(permissionChecks, 1);
+  message("show-listing", undefined, { ...interruptedNotice, autoEligible: true });
+  await advance(500);
+  assert.equal(interrupted.button.clicks, 0);
+
+  const canceledByBlur = listing("queued-before-transient-blur");
+  rows.unshift(canceledByBlur);
+  observe();
+  const oldNotice = notices.find(item => item.id === canceledByBlur.dataset.id);
+  events.get("blur")();
+  events.get("focus")();
+  message("show-listing", undefined, { ...oldNotice, autoEligible: true });
+  await advance(500);
+  assert.equal(canceledByBlur.button.clicks, 0);
+
+  const expired = listing("stale-permission");
+  rows.unshift(expired);
+  observe();
+  beforePermission = () => { permissionChecks++; now += 240; };
+  await advance(500);
+  beforePermission = null;
+  assert.equal(permissionChecks, 2);
+  assert.equal(expired.button.clicks, 0);
   await configure(true);
   const firstInTab = listing("first-in-the-active-tab");
   rows.unshift(firstInTab);
@@ -532,6 +578,40 @@ async function test() {
   observe();
   assert.equal(document.activeElement, replacement.button);
 
+  await advance(5);
+  document.activeElement = document.body;
+  message("live-sound", undefined, { foundAt: now });
+  assert.equal(document.activeElement, document.body, "sound alone cannot focus the previous row");
+  const waitingForLayout = listing("waiting-for-layout");
+  waitingForLayout.button.getClientRects = () => [];
+  rows.unshift(waitingForLayout);
+  observe();
+  const late = notices.find(item => item.id === waitingForLayout.dataset.id);
+  await advance(40);
+  waitingForLayout.button.getClientRects = () => [{}];
+  await advance(100);
+  assert.equal(document.activeElement, waitingForLayout.button, "focus retries without another mutation");
+  const newest = listing("freshest-action");
+  rows.unshift(newest);
+  observe();
+  assert.equal(message("show-listing", undefined, late), false);
+  assert.equal(document.activeElement, newest.button);
+  assert.equal(newest.button.clicks, 0);
+
+  focused = false;
+  document.visibilityState = "hidden";
+  events.get("visibilitychange")();
+  await advance(10);
+  const onActivation = listing("ready-before-tab-activation");
+  rows.unshift(onActivation);
+  observe();
+  assert.equal(document.activeElement, newest.button);
+  focused = true;
+  document.visibilityState = "visible";
+  events.get("visibilitychange")();
+  assert.equal(document.activeElement, onActivation.button);
+  assert.equal(onActivation.button.clicks, 0);
+
   await checkAutoSwitch();
   await checkReconnectLiveTabs();
   await checkPerTabConfiguration();
@@ -543,6 +623,9 @@ async function checkPerTabConfiguration() {
   const saved = {};
   const listeners = [];
   let browserFocused = false;
+  let changeFocus;
+  let onCheck;
+  let windowState = "normal";
   const chrome = {
     runtime: { onMessage: { addListener(callback) { listeners.push(callback); } } },
     storage: {
@@ -552,18 +635,23 @@ async function checkPerTabConfiguration() {
       },
     },
     windows: {
-      onFocusChanged: { addListener() {} },
-      async get(id) { return { id, focused: browserFocused }; },
+      WINDOW_ID_NONE: -1,
+      onFocusChanged: { addListener(fn) { changeFocus = fn; } },
+      async get(id) { return { id, focused: browserFocused, state: windowState }; },
     },
     tabs: { async get(id) { return { id, active: id === 4, windowId: 7 }; } },
   };
   let permitted = false;
+  let ignoreCheck = false;
   chrome.runtime.connectNative = () => {
     let receive;
     return {
       onMessage: { addListener(fn) { receive = fn; } },
       onDisconnect: { addListener() {} },
-      postMessage(message) { receive({ ...message, allowed: permitted }); },
+      postMessage(message) {
+        onCheck?.();
+        if (!ignoreCheck) receive({ ...message, allowed: permitted });
+      },
     };
   };
   const workerContext = vm.createContext({ chrome, Date, setTimeout, clearTimeout });
@@ -579,12 +667,25 @@ async function checkPerTabConfiguration() {
   assert.equal((await call(5, { type: "get-tab-config" })).enabled, false);
   await call(4, { type: "save-tab-config", enabled: true, autoClick: true });
   await call(5, { type: "save-tab-config", enabled: true, autoClick: true });
-  assert.equal(await call(4, { type: "can-auto-click" }), false);
+  assert.equal(await call(4, { type: "can-auto-click", foundAt: Date.now() }), false);
   browserFocused = true;
-  assert.equal(await call(4, { type: "can-auto-click" }), false);
+  assert.equal(await call(4, { type: "can-auto-click", foundAt: Date.now() }), false);
   permitted = true;
-  assert.equal(await call(4, { type: "can-auto-click" }), true);
-  assert.equal(await call(5, { type: "can-auto-click" }), false);
+  assert.equal(await call(4, { type: "can-auto-click", foundAt: Date.now() }), true);
+  assert.equal(await call(5, { type: "can-auto-click", foundAt: Date.now() }), false);
+  const check = { type: "can-auto-click", foundAt: Date.now() };
+  ignoreCheck = true;
+  assert.equal(await call(4, check), false, "missing native response must time out closed");
+  ignoreCheck = false;
+  windowState = "minimized";
+  assert.equal(await call(4, check), false);
+  windowState = "normal";
+  onCheck = () => changeFocus(-1);
+  assert.equal(await call(4, check), false, "window changed while the native verdict was pending");
+  onCheck = null;
+  changeFocus(7);
+  assert.equal(await call(4, check), false, "an old listing cannot cross a window focus change");
+  assert.equal(await call(4, { type: "can-auto-click" }), false);
 }
 
 async function checkReconnectLiveTabs() {
@@ -726,6 +827,7 @@ async function checkAutoSwitch() {
   let duringReadiness;
   let onUpdated;
   let automaticClickEligible;
+  let focusedWindowId = 6;
   let onCommand;
   let nativeMessage;
   let storageChanged;
@@ -775,7 +877,7 @@ async function checkAutoSwitch() {
     windows: {
       WINDOW_ID_NONE: -1,
       onFocusChanged: { addListener(callback) { onFocus = callback; } },
-      async getLastFocused() { return { id: 6, focused: browserFocused }; },
+      async getLastFocused() { return { id: focusedWindowId, focused: browserFocused }; },
       async update(id, options) { switches.push([id, options.focused]); },
     },
   };
@@ -1005,8 +1107,38 @@ async function checkAutoSwitch() {
   await new Promise(setImmediate);
   assert.equal(switches.length, start);
   onUpdated(3, { audible: true }, live);
+  onUpdated(42, { audible: true }, live); // Disabled tabs cannot cancel an enabled sound.
   await new Promise(setImmediate);
   assert.deepEqual(switches.slice(start), [[3, true], [3, "live-sound", undefined]]);
+  const afterSound = switches.length;
+  profile.pauseUntil = now + 100;
+  onUpdated(4, { audible: true }, live);
+  await new Promise(setImmediate);
+  assert.equal(switches.length, afterSound);
+  profile.pauseUntil = 0;
+  onUpdated(4, { audible: true }, live);
+  onUpdated(5, { audible: true }, live);
+  await new Promise(setImmediate);
+  assert.deepEqual(switches.at(-1), [5, "live-sound", undefined]);
+
+  now += 2000;
+  browserFocused = true;
+  focusedWindowId = 7;
+  send(6, "crosses-focus-change");
+  onFocus(-1);
+  onFocus(7);
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.equal(automaticClickEligible, false);
+  send(6, "fresh-foreground");
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.equal(automaticClickEligible, true);
+  focusedWindowId = 8;
+  send(6, "other-browser-window");
+  fireTimer();
+  await vm.runInContext("work", workerContext);
+  assert.equal(automaticClickEligible, false);
 }
 
 test().catch((error) => {

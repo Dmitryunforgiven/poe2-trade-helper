@@ -21,8 +21,11 @@
   let feedLabels = [];
   let decodedPath = null;
   let wasForeground = false;
+  let lostFocusAt = -1;
+  let focusRetry = null;
   let pauseUntil = 0;
   let shownListing = null;
+  let newestAction = null;
   let confirmation = null;
   let travelKey = null;
   let travelKeyDown = "";
@@ -210,6 +213,7 @@
       const startingLive = live && trackedPath?.replace(/\/$/, "") === currentSearch();
       trackedPath = path;
       shownListing = null;
+      newestAction = null;
       pendingFocus = null;
       manualFocusUntil = 0;
       endConfirmation();
@@ -311,8 +315,13 @@
     if (actionableListings.length) {
       actionableListings.sort((a, b) => b.foundAt - a.foundAt);
       const [newest, ...alternatives] = actionableListings;
-      const focusedLocally = focusFreshListing(newest);
-      notify({ type: "new-listing", ...newest, focusedLocally: focusedLocally && !autoClick, alternatives: alternatives.slice(0, 7) });
+      // A late button on an older row must not displace a newer usable row.
+      if (newestAction?.foundAt === newest.foundAt || !newerActionAvailable(newest)) {
+        newestAction = newest;
+        const focusedLocally = focusFreshListing(newest);
+        notify({ type: "new-listing", ...newest, focusedLocally: focusedLocally && !autoClick,
+          alternatives: alternatives.slice(0, 7) });
+      }
     }
     if (feed.length) notify({ type: "feed-listed", listings: feed });
     if (gone.length) notify({ type: "feed-gone", ids: gone });
@@ -376,8 +385,14 @@
     return row?.isConnected && row.matches(rowSelector) && row.dataset.id === message.id ? row : null;
   }
 
+  function newerActionAvailable(request) {
+    if (!newestAction || newestAction.id === request.id || newestAction.foundAt < request.foundAt) return false;
+    const row = getCandidateRow(newestAction);
+    return Boolean(row && !isUnavailable(row) && (getTravelButton(row, false) || getDemandButton(row, false)));
+  }
+
   function focusTravelButton(row) {
-    if (!isForeground() || !row) return null;
+    if (!isForeground() || !row || isUnavailable(row)) return null;
     const button = getDemandButton(row) || getTravelButton(row);
     if (!button) return null;
     button.focus({ preventScroll: true });
@@ -393,9 +408,38 @@
     shownListing = { id: request.id, path: location.pathname };
     row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const button = focusTravelButton(row);
-    pendingFocus = { request, button };
+    rememberFocus(request, button);
     if (button && waiting) waiting.replacedFocus = button;
     return Boolean(button);
+  }
+
+  // A tab can become visible before its buttons have layout. Retry even
+  // when the next paint does not cause a DOM mutation.
+  function rememberFocus(request, button) {
+    pendingFocus = { request, button, retries: 0 };
+    if (focusRetry !== null) clearTimeout(focusRetry);
+    focusRetry = null;
+    if (!button) retryFocus();
+  }
+
+  function retryFocus() {
+    if (!pendingFocus || focusRetry !== null || pendingFocus.retries >= 6) return;
+    const delay = 25 * 2 ** pendingFocus.retries++;
+    focusRetry = setTimeout(() => {
+      focusRetry = null;
+      focusAfterActivation();
+    }, delay);
+  }
+
+  function onActivation() {
+    // The row may already exist by the time Chrome activates the sounding tab.
+    // Do not wait for the worker's batched show-listing round trip.
+    if (newestAction && newestAction.id !== shownListing?.id
+        && Date.now() - newestAction.foundAt < 1500 && Date.now() >= manualFocusUntil) {
+      focusFreshListing(newestAction);
+    }
+    focusAfterActivation();
+    scan();
   }
 
   function focusAfterActivation() {
@@ -406,8 +450,12 @@
       return;
     }
     if (currentConfirmation()?.button || (!request.manual && isEditing())) return;
-    if (button && (button.isConnected !== false || (document.activeElement && document.activeElement !== document.body))) return;
-    pendingFocus.button = focusTravelButton(getCandidateRow(request, request.manual));
+    if (button && button.isConnected !== false) return;
+    if (button && document.activeElement && document.activeElement !== document.body) return;
+    const row = getCandidateRow(request, request.manual);
+    if (!row) return;
+    pendingFocus.button = focusTravelButton(row);
+    if (!pendingFocus.button) retryFocus();
   }
 
   function isEditing() {
@@ -477,7 +525,7 @@
   }
 
   function scheduleClick(id, delay) {
-    const job = { id, timer: null };
+    const job = { id, foundAt: candidates.get(id)?.foundAt ?? Date.now(), timer: null };
     active = job;
     job.timer = setTimeout(() => clickListing(job), delay);
   }
@@ -513,7 +561,11 @@
           if (wait > 0) return wait;
         }
 
-        const allowed = await chrome.runtime.sendMessage({ type: "can-auto-click" });
+        // Consume this attempt before crossing the async boundary. A delayed
+        // show-listing must never re-arm a rejected or interrupted click.
+        attempted.add(job.id);
+        const requestedAt = Date.now();
+        const allowed = await chrome.runtime.sendMessage({ type: "can-auto-click", foundAt: job.foundAt });
         if (!checkPath() || active !== job || !isForeground()
             || Date.now() < pauseUntil || Date.now() < manualFocusUntil || currentConfirmation()) return;
         const currentRow = pending.get(job.id);
@@ -525,8 +577,9 @@
         if (!button) return;
         pending.delete(job.id);
         seen.add(job.id);
-        if (allowed !== true || !isForeground()) return;
-        attempted.add(job.id);
+        const age = Date.now() - requestedAt;
+        if (allowed !== true || age < 0 || age >= 200
+            || isUnavailable(currentRow) || !isForeground()) return;
         button.click();
         await chrome.storage.local.set({ lastAutoClickAt: Date.now() });
       });
@@ -561,7 +614,8 @@
 
     const rows = new Map();
     for (const row of getRows()) {
-      if (!seen.has(row.dataset.id)) rows.set(row.dataset.id, row);
+      const id = row.dataset.id;
+      if (!seen.has(id) && (active?.id === id || !attempted.has(id))) rows.set(id, row);
     }
 
     for (const id of pending.keys()) {
@@ -631,14 +685,25 @@
   window.addEventListener("pagehide", () => {
     if (feedCleanup !== null) clearTimeout(feedCleanup);
     feedCleanup = null;
+    if (focusRetry !== null) clearTimeout(focusRetry);
+    focusRetry = null;
+    pendingFocus = null;
+    disarmOnFocusLoss();
     endConfirmation();
     stop();
     notify({ type: "feed-tab", available: false });
     feedSignature = "";
   });
   window.addEventListener("pageshow", () => { trackRecentListings(); checkPath(); });
-  window.addEventListener("focus", () => { focusAfterActivation(); updateConfirmation(); scan(); });
-  window.addEventListener("blur", () => { travelKeyDown = ""; scan(); });
+  window.addEventListener("focus", () => { updateConfirmation(); onActivation(); });
+  function disarmOnFocusLoss() {
+    travelKeyDown = "";
+    lostFocusAt = Date.now();
+    wasForeground = false;
+    clearPending();
+    if (armedPath) for (const row of getRows()) seen.add(row.dataset.id);
+  }
+  window.addEventListener("blur", disarmOnFocusLoss);
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.origin !== location.origin) return;
     if (event.data?.type === "poe2-overlay-cells") trackRecentListings();
@@ -647,18 +712,19 @@
       refreshFeedDetails();
     }
   });
-  document.addEventListener("visibilitychange", () => { focusAfterActivation(); scan(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return disarmOnFocusLoss();
+    onActivation();
+  });
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message.type === "live-sound") {
       if (enabled && livePath.test(location.pathname) && Date.now() >= pauseUntil) {
         trackRecentListings();
-        for (const row of getRows()) {
-          const id = row.dataset.id;
-          const item = candidates.get(id);
-          if (!item || item.seeded || item.gone || item.foundAt < message.foundAt - 1500) continue;
-          const request = { id, foundAt: item.foundAt };
-          if (!focusFreshListing(request) && !isEditing()) pendingFocus = { request, button: null };
-          break;
+        // Audio identifies the tab only. Never guess a target from the first
+        // visible row while a new listing is still being rendered.
+        if (newestAction && newestAction.foundAt >= message.foundAt && !isEditing()
+            && !currentConfirmation()?.button && !focusFreshListing(newestAction)) {
+          rememberFocus(newestAction, null);
         }
       }
       reply(true);
@@ -673,6 +739,10 @@
       if (row && isForeground()) row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       reply(Boolean(focusTravelButton(row)));
     } else if (message.type === "listing-ready" || message.type === "show-listing") {
+      if (!message.manual && newerActionAvailable(message)) {
+        reply(false);
+        return;
+      }
       const candidate = getCandidateRow(message, message.manual);
       const row = candidate && (getTravelButton(candidate, false) || getDemandButton(candidate, false)) ? candidate : null;
       if (!row && candidate && !message.manual) candidates.get(message.id).switchReported = false;
@@ -683,15 +753,14 @@
         }
         shownListing = { id: message.id, path: location.pathname };
         row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-        if (autoClick && !message.manual && !isEditing() && !currentConfirmation()) {
-          pendingFocus = { request: message, button: focusTravelButton(row) };
+        if (message.manual || (!isEditing() && !currentConfirmation()?.button)) {
+          rememberFocus(message, focusTravelButton(row));
         }
-        if (autoClick && !message.manual && message.autoEligible && isForeground() && !attempted.has(message.id)) {
+        if (autoClick && !message.manual && message.autoEligible && isForeground()
+            && message.foundAt > lostFocusAt && !attempted.has(message.id)) {
           wasForeground = true;
           seen.delete(message.id);
           scan();
-        } else if ((!autoClick && !isEditing()) || message.manual) {
-          pendingFocus = { request: message, button: focusTravelButton(row) };
         }
       }
       reply(Boolean(row));

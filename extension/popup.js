@@ -155,7 +155,7 @@ function showStatus(state) {
   updateToggles();
   tabStatus.textContent = !state.enabled ? "Disabled on this tab."
     : !state.live ? "Enabled on this tab. Waiting for Live Search."
-      : state.autoClick ? "Auto-click runs when the browser window and this tab are active."
+      : state.autoClick ? "Auto-click requires this tab, its window and the Windows overlay to confirm focus."
         : "Manual mode. Review the listing and confirm on the focused button.";
 }
 

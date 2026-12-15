@@ -1,4 +1,4 @@
-button[data-poe2-demand-focus]:focus {
+.resultset .row[data-id] button.direct-btn:focus {
   outline: 2px solid #e8ba63;
   outline-offset: 3px;
 }

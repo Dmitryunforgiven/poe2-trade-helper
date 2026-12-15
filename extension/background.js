@@ -109,6 +109,8 @@ for (const event of [chrome.runtime.onInstalled, chrome.runtime.onStartup]) {
 
 const focusChecks = new Map();
 let checkSequence = 0;
+let focusChangedAt = -1;
+let focusGeneration = 0;
 
 function browserForeground() {
   const port = getOverlayPort();
@@ -118,13 +120,25 @@ function browserForeground() {
     const finish = (allowed) => {
       clearTimeout(timer);
       focusChecks.delete(requestId);
-      resolve(allowed === true && Date.now() - started < 200);
+      const age = Date.now() - started;
+      resolve(allowed === true && age >= 0 && age < 200);
     };
     const timer = setTimeout(() => finish(false), 200);
     focusChecks.set(requestId, finish);
     const browser = globalThis.navigator?.userAgent?.includes("Edg/") ? "msedge" : "chrome";
     port.postMessage({ kind: "foreground", requestId, browser });
   });
+}
+
+async function canAutoClick(tabId, windowId, foundAt) {
+  if (!Number.isFinite(foundAt) || foundAt <= focusChangedAt) return false;
+  const generation = focusGeneration;
+  const [config, tab, browser] = await Promise.all([
+    getTabConfig(tabId), chrome.tabs.get(tabId), chrome.windows.get(windowId),
+  ]);
+  if (!config.enabled || !config.autoClick || !tab.active || tab.windowId !== browser.id
+      || browser.focused !== true || browser.state === "minimized" || generation !== focusGeneration) return false;
+  return await browserForeground() && generation === focusGeneration;
 }
 
 function getOverlayPort() {
@@ -150,6 +164,7 @@ function getOverlayPort() {
   port.onDisconnect.addListener(() => {
     if (overlayPort !== port) return;
     overlayPort = null;
+    for (const finish of focusChecks.values()) finish(false);
     feedSending = false;
     if (chrome.runtime.lastError) recordOverlay("The browser lost its connection to the overlay.");
   });
@@ -399,10 +414,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return true;
     }
     if (message.type === "can-auto-click") {
-      Promise.all([getTabConfig(tabId), chrome.tabs.get(tabId), chrome.windows.get(sender.tab.windowId)])
-        .then(async ([config, tab, window]) => reply(config.enabled && config.autoClick && tab.active
-          && tab.windowId === window.id && window.focused && window.state !== "minimized" && await browserForeground()))
-        .catch(() => reply(false));
+      canAutoClick(tabId, sender.tab.windowId, message.foundAt).then(reply, () => reply(false));
       return true;
     }
   }
@@ -435,14 +447,17 @@ chrome.tabs.onUpdated?.addListener((tabId, change, tab) => {
   (async () => {
     const config = await getTabConfig(tabId);
     if (!config.enabled || !await mayShow({ foundAt })) return;
-    if (sequence !== lastSound || holdingListing()) return;
-    soundTarget = { tabId, foundAt };
+    // Only an eligible sound can supersede an earlier one.
+    if (sequence <= (soundTarget?.sequence ?? 0) || holdingListing() || Date.now() - foundAt > 1500) return;
+    soundTarget = { tabId, foundAt, sequence };
     if (!tab.active) await chrome.tabs.update(tabId, { active: true });
-    if (sequence === lastSound) await sendListingRequest(tabId, { type: "live-sound", foundAt });
+    if (sequence === soundTarget?.sequence) await sendListingRequest(tabId, { type: "live-sound", foundAt });
   })().catch(() => {});
 });
 
 chrome.windows.onFocusChanged.addListener((windowId) => {
+  focusGeneration++;
+  focusChangedAt = Date.now();
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   enqueue(() => resumeLatest(false));
 });
@@ -548,7 +563,7 @@ async function showLatestListing(candidate, allowAutoClick = true) {
     if (!await mayShow(candidate)) return "unavailable";
     if (browserWindow?.focused === false || holdingListing()) return "deferred";
     // A slow readiness reply must not undo a newer sound switch.
-    if (soundTarget && soundTarget.tabId !== candidate.tabId && candidate.foundAt < soundTarget.foundAt
+    if (soundTarget && soundTarget.tabId !== candidate.tabId && candidate.foundAt <= soundTarget.foundAt
         && Date.now() - soundTarget.foundAt < 1500) return "unavailable";
     const tab = await chrome.tabs.update(candidate.tabId, { active: true });
     if (!tab) return "unavailable";
@@ -557,7 +572,8 @@ async function showLatestListing(candidate, allowAutoClick = true) {
     if (holdingListing()) return "deferred";
     const shown = await sendListingRequest(candidate.tabId, {
       ...request, type: "show-listing",
-      autoEligible: config.autoClick && browserWindow?.id === tab.windowId && allowAutoClick && candidate.receivedWhileFocused === true,
+      autoEligible: config.autoClick && browserWindow?.id === tab.windowId && allowAutoClick
+        && candidate.foundAt > focusChangedAt && candidate.receivedWhileFocused === true,
     });
     return shown ? "shown" : "unavailable";
   } catch {
