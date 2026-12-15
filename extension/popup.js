@@ -13,6 +13,49 @@ const saveFeedName = document.querySelector("#save-feed-name");
 let tabId;
 let tabState = null;
 
+const liveTabsButton = document.querySelector("#toggle-live-tabs");
+const liveTabsStatus = document.querySelector("#live-tabs-status");
+let enableAll = true;
+let changingAll = false;
+let liveRevision = 0;
+
+async function refreshLiveTabs(enabled) {
+  const revision = ++liveRevision;
+  liveTabsButton.disabled = true;
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "live-tab-settings", enabled });
+    if (revision !== liveRevision) return;
+    if (!result || result.error) throw new Error();
+    enableAll = !result.total || result.enabled < result.total;
+    liveTabsButton.textContent = enableAll ? "Enable all Live Search tabs" : "Disable all Live Search tabs";
+    liveTabsButton.disabled = !result.total;
+    liveTabsStatus.textContent = result.total
+      ? result.enabled + " of " + result.total + " enabled across all windows."
+      : result.unavailable ? "" : "No open Live Search tabs.";
+    if (result.unavailable) liveTabsStatus.textContent += " Unavailable tabs: " + result.unavailable + ". Try Reconnect trade tabs.";
+  } catch {
+    if (revision === liveRevision) liveTabsStatus.textContent = "Could not check Live Search tabs. Reopen this menu.";
+  }
+}
+
+liveTabsButton.addEventListener("click", async () => {
+  changingAll = true;
+  lockToggles();
+  liveTabsStatus.textContent = "Updating Live Search tabs…";
+  try {
+    await refreshLiveTabs(enableAll);
+    if (tabState) showStatus(await send("status"));
+  } catch {
+    tabState = null;
+    tabStatus.textContent = "Reopen the menu to check this tab.";
+  } finally {
+    changingAll = false;
+    updateToggles();
+  }
+});
+
+refreshLiveTabs();
+
 function initializePause() {
   const presets = Array.from(document.querySelectorAll("[data-pause-minutes]"));
   const cancel = document.querySelector("#pause-cancel");
@@ -160,6 +203,7 @@ function showStatus(state) {
 }
 
 function updateToggles() {
+  if (changingAll) return lockToggles();
   enableTab.checked = Boolean(tabState?.enabled);
   toggle.checked = Boolean(tabState?.autoClick);
   enableTab.disabled = !tabState;
@@ -278,8 +322,9 @@ function showDelays(delays) {
 initialize();
 
 chrome.runtime.onMessage?.addListener((message) => {
-  if (message.type !== "trade-tab-status" || !tabState || message.tab?.tabId !== tabId) return;
-  showStatus(message.tab);
+  if (message.type !== "trade-tab-status") return;
+  if (!changingAll) refreshLiveTabs();
+  if (tabState && message.tab?.tabId === tabId) showStatus(message.tab);
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.delays) showDelays(changes.delays.newValue ?? delayDefaults);
@@ -298,6 +343,7 @@ reconnect.addEventListener("click", async () => {
   } finally {
     status.hidden = false;
     reconnect.disabled = false;
+    if (!changingAll) refreshLiveTabs();
   }
 });
 

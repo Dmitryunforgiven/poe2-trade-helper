@@ -772,13 +772,16 @@
         .then((ok) => reply({ ok })).catch(() => reply({ ok: false }));
       return true;
     } else if (message.type === "configure-tab") {
-      if (message.search && message.search !== currentSearch()) {
-        reply({ error: true });
-        return;
-      }
-      ready.then(() => chrome.runtime.sendMessage({
-        type: "save-tab-config", enabled: message.enabled, autoClick: message.autoClick, feedName: message.feedName ?? feedName,
-      })).then((config) => {
+      ready.then(async () => {
+        if (message.search && message.search !== currentSearch()) return reply({ error: true });
+        if (message.liveOnly) {
+          if (!livePath.test(location.pathname)) return reply({ error: true });
+          if (enabled === message.enabled) return reply(status());
+        }
+        const config = await chrome.runtime.sendMessage({
+          type: "save-tab-config", enabled: message.enabled,
+          autoClick: message.liveOnly ? false : message.autoClick, feedName: message.feedName ?? feedName,
+        });
         if (!config || config.error) return reply({ error: true });
         applyConfig(config);
         reply(status());

@@ -22,6 +22,8 @@ You need Windows x64, Chrome or Edge, and an account on the new PoE2 Trade site.
 4. Sign in to [PoE2 Trade](https://pathofexile2.com/trade/search/poe2), open a search using the English interface, turn on **Enable on this tab** in the extension popup, then start **Live Search** on the trade page. Repeat for each search you want in the feed.
 5. In the Windows app or its tray menu, turn on **Show Recent Listings**.
 
+Use **Enable all Live Search tabs** in the extension menu to enable the helper on all currently open Live Search tabs across this browser profile. New activations use manual mode. Tabs already enabled keep their settings. When all are enabled, **Disable all Live Search tabs** turns off the helper and auto-click without stopping the searches. Other trade tabs keep their settings.
+
 To update, quit the overlay from its tray menu, extract the new release over the existing files, reload the browser extension, and reopen the overlay. If the browser asks for access to `pathofexile2.com`, grant it. Enable the trade tabs again after reloading the extension.
 
 Keep Live Search sound enabled for faster tab switching. Any new audio on an enabled Live Search tab can select it within its browser window. New rows still trigger selection when alerts overlap or sound is off. Automatic selection never raises a background window. A gold outline shows which button has keyboard focus. Sound alone cannot trigger a purchase or identify an item.

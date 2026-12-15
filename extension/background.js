@@ -76,6 +76,30 @@ chrome.tabs.onUpdated?.addListener((tabId, change) => {
   }
 });
 
+const liveTabUrl = /^https:\/\/pathofexile2\.com\/trade\/search\/poe2\/[^/]+\/[^/]+\/live\/?(?:[?#]|$)/;
+
+// Run in the worker so closing the popup cannot interrupt a bulk change.
+async function liveTabSettings(enabled) {
+  const tabs = await chrome.tabs.query({ url: "https://pathofexile2.com/trade/search/poe2/*" });
+  const targets = tabs.filter(tab => tab.id !== undefined && liveTabUrl.test(tab.url));
+  const results = await Promise.all(targets.map(async tab => {
+    const request = typeof enabled === "boolean"
+      ? { type: "configure-tab", liveOnly: true, enabled, autoClick: false }
+      : { type: "status" };
+    try {
+      const result = await sendListingRequest(tab.id, request);
+      if (result?.live && typeof result.enabled === "boolean") return result;
+    } catch { /* The tab closed or the extension has not attached yet. */ }
+    return null;
+  }));
+  const available = results.filter(Boolean);
+  return {
+    total: available.length,
+    enabled: available.filter(state => state.enabled).length,
+    unavailable: targets.length - available.length,
+  };
+}
+
 async function reconnectTradeTabs(seedExisting = false) {
   const tabs = await chrome.tabs.query({ url: "https://pathofexile2.com/trade/*", status: "complete" });
   const liveTabs = await Promise.all(tabs.filter((tab) => tab.id !== undefined).map(async (tab) => {
@@ -418,6 +442,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return true;
     }
   }
+  if (message.type === "live-tab-settings" && !sender.tab) {
+    liveTabSettings(message.enabled).then(reply, () => reply({ error: true }));
+    return true;
+  }
   if (message.type === "reconnect-trade-tabs" && !sender.tab) {
     reconnectTradeTabs(true).then((count) => reply({ count })).catch(() => reply({ error: true }));
     return true;
@@ -441,7 +469,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 let lastSound = 0;
 let soundTarget = null;
 chrome.tabs.onUpdated?.addListener((tabId, change, tab) => {
-  if (change.audible !== true || !/^https:\/\/pathofexile2\.com\/trade\/search\/poe2\/[^/]+\/[^/]+\/live\/?(?:[?#]|$)/.test(tab.url)) return;
+  if (change.audible !== true || !liveTabUrl.test(tab.url)) return;
   const sequence = ++lastSound;
   const foundAt = Date.now();
   (async () => {

@@ -8,6 +8,9 @@
 body { width: 300px; margin: 0; padding: 18px; }
 h1 { margin: 0; font-size: 19px; }
 h2 { margin: 0; font-size: 15px; }
+#toggle-live-tabs { width: 100%; margin-top: 12px; font-weight: 600; }
+#toggle-live-tabs:not(:disabled):hover { background: #405246; }
+#live-tabs-status { margin: 4px 0 0; }
 .pause-card { margin: 14px 0; padding: 11px; border: 1px solid #536059; border-radius: 8px; background: #222b27; }
 .pause-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 #pause-status { margin: 2px 0 9px; color: #c1ccc4; font-size: 12px; }

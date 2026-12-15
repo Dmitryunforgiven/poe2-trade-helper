@@ -612,6 +612,23 @@ async function test() {
   assert.equal(document.activeElement, onActivation.button);
   assert.equal(onActivation.button.clicks, 0);
 
+  const bulk = enabled => new Promise(resolve => onMessage({
+    type: "configure-tab", liveOnly: true, enabled, autoClick: true,
+  }, {}, resolve));
+  await configure(true, true);
+  assert.equal((await bulk(true)).autoClick, true, "existing auto-click stays unchanged");
+  const pendingBulk = listing("before-bulk-disable");
+  rows.unshift(pendingBulk);
+  observe();
+  assert.equal((await bulk(false)).enabled, false);
+  await advance(1000);
+  assert.equal(pendingBulk.button.clicks, 0);
+  assert.equal((await bulk(true)).autoClick, false, "bulk activation uses manual mode");
+  location.pathname = route;
+  assert.equal((await bulk(false)).error, true, "ignore a tab that left Live Search during the operation");
+  assert.equal((await status()).enabled, true);
+
+  await checkBulkLiveTabs();
   await checkAutoSwitch();
   await checkReconnectLiveTabs();
   await checkPerTabConfiguration();
@@ -688,6 +705,51 @@ async function checkPerTabConfiguration() {
   assert.equal(await call(4, { type: "can-auto-click" }), false);
 }
 
+async function checkBulkLiveTabs() {
+  const base = "https://pathofexile2.com" + route;
+  const tabs = [
+    { id: 1, windowId: 7, url: base + "/live" },
+    { id: 2, windowId: 8, url: base + "/live/?a=1" },
+    { id: 3, windowId: 7, url: base },
+    { id: 4, windowId: 8, url: base + "/live" },
+  ];
+  const enabled = new Set([1, 3]);
+  const listeners = [];
+  const chrome = {
+    runtime: { onMessage: { addListener(fn) { listeners.push(fn); } } },
+    windows: { onFocusChanged: { addListener() {} } },
+    tabs: {
+      async query(filter) {
+        assert.equal(filter.currentWindow, undefined);
+        assert.equal(filter.active, undefined);
+        return tabs;
+      },
+      async sendMessage(id, request) {
+        if (id === 4) throw new Error("tab closed");
+        if (request.type === "configure-tab") {
+          assert.equal(request.liveOnly, true);
+          assert.equal(request.autoClick, false);
+          assert.equal(request.feedName, undefined);
+          if (request.enabled) enabled.add(id);
+          else enabled.delete(id);
+        }
+        return { live: true, enabled: enabled.has(id) };
+      },
+    },
+  };
+  const ctx = vm.createContext({ chrome, setTimeout, clearTimeout });
+  vm.runInContext(fs.readFileSync(path.join(extension, "background.js"), "utf8"), ctx);
+  const run = enabled => new Promise(resolve => {
+    for (const handler of listeners) handler({ type: "live-tab-settings", enabled }, {}, result => resolve({ ...result }));
+  });
+  assert.deepEqual(await run(), { total: 2, enabled: 1, unavailable: 1 });
+  assert.deepEqual(await run(true), { total: 2, enabled: 2, unavailable: 1 });
+  assert.deepEqual(await run(false), { total: 2, enabled: 0, unavailable: 1 });
+  assert.deepEqual([...enabled], [3]);
+  tabs.length = 0;
+  assert.deepEqual(await run(), { total: 0, enabled: 0, unavailable: 0 });
+}
+
 async function checkReconnectLiveTabs() {
   const operations = [];
   let attached = false;
@@ -734,7 +796,16 @@ async function checkPopupWithoutCommands() {
   let config = { enabled: false, autoClick: false, live: false };
   const chrome = {
     get commands() { throw new Error("The popup must not query commands"); },
-    runtime: {},
+    runtime: {
+      async sendMessage(message) {
+        assert.equal(message.type, "live-tab-settings");
+        if (typeof message.enabled === "boolean") {
+          config = { ...config, enabled: message.enabled, autoClick: false };
+          return { total: 3, enabled: message.enabled ? 3 : 0, unavailable: 0 };
+        }
+        return { total: 3, enabled: 1, unavailable: 0 };
+      },
+    },
     storage: {
       local: { async get(defaults) { return { ...defaults, ...storedPrefs }; }, async set(values) { Object.assign(storedPrefs, values); } },
       session: { async get() { return {}; } },
@@ -812,6 +883,17 @@ async function checkPopupWithoutCommands() {
   assert.equal(toggle.checked, false);
   assert.deepEqual(requests.map(({ type }) => type),
     ["status", "configure-tab", "configure-tab", "configure-tab"]);
+  const all = elements.get("#toggle-live-tabs");
+  config.live = true;
+  assert.equal(all.textContent, "Enable all Live Search tabs");
+  assert.match(elements.get("#live-tabs-status").textContent, /1 of 3/);
+  await all.click();
+  assert.equal(all.textContent, "Disable all Live Search tabs");
+  assert.equal(enable.checked, true);
+  await all.click();
+  assert.equal(enable.checked, false);
+  assert.equal(toggle.disabled, true);
+  assert.match(elements.get("#live-tabs-status").textContent, /0 of 3/);
 }
 
 async function checkAutoSwitch() {
