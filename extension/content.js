@@ -312,7 +312,7 @@
       actionableListings.sort((a, b) => b.foundAt - a.foundAt);
       const [newest, ...alternatives] = actionableListings;
       const focusedLocally = focusFreshListing(newest);
-      notify({ type: "new-listing", ...newest, focusedLocally, alternatives: alternatives.slice(0, 7) });
+      notify({ type: "new-listing", ...newest, focusedLocally: focusedLocally && !autoClick, alternatives: alternatives.slice(0, 7) });
     }
     if (feed.length) notify({ type: "feed-listed", listings: feed });
     if (gone.length) notify({ type: "feed-gone", ids: gone });
@@ -385,7 +385,7 @@
   }
 
   function focusFreshListing(request) {
-    if (autoClick || !isForeground() || isEditing()) return false;
+    if (!isForeground() || isEditing()) return false;
     const waiting = currentConfirmation();
     if (waiting?.button) return false;
     const row = getCandidateRow(request);
@@ -401,7 +401,7 @@
   function focusAfterActivation() {
     if (!pendingFocus || !isForeground()) return;
     const { request, button } = pendingFocus;
-    if (Date.now() - request.foundAt > 60000 || (request.manual ? Date.now() >= manualFocusUntil : autoClick)) {
+    if (Date.now() - request.foundAt > 60000 || (request.manual ? Date.now() >= manualFocusUntil : !enabled)) {
       pendingFocus = null;
       return;
     }
@@ -525,7 +525,7 @@
         if (!button) return;
         pending.delete(job.id);
         seen.add(job.id);
-        if (!allowed) return;
+        if (allowed !== true || !isForeground()) return;
         attempted.add(job.id);
         button.click();
         await chrome.storage.local.set({ lastAutoClickAt: Date.now() });
@@ -649,7 +649,20 @@
   });
   document.addEventListener("visibilitychange", () => { focusAfterActivation(); scan(); });
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
-    if (message.type === "feed-seed") {
+    if (message.type === "live-sound") {
+      if (enabled && livePath.test(location.pathname) && Date.now() >= pauseUntil) {
+        trackRecentListings();
+        for (const row of getRows()) {
+          const id = row.dataset.id;
+          const item = candidates.get(id);
+          if (!item || item.seeded || item.gone || item.foundAt < message.foundAt - 1500) continue;
+          const request = { id, foundAt: item.foundAt };
+          if (!focusFreshListing(request) && !isEditing()) pendingFocus = { request, button: null };
+          break;
+        }
+      }
+      reply(true);
+    } else if (message.type === "feed-seed") {
       publishFeedTab(true);
       refreshFeedDetails(true);
       seedFeed();
@@ -670,6 +683,9 @@
         }
         shownListing = { id: message.id, path: location.pathname };
         row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        if (autoClick && !message.manual && !isEditing() && !currentConfirmation()) {
+          pendingFocus = { request: message, button: focusTravelButton(row) };
+        }
         if (autoClick && !message.manual && message.autoEligible && isForeground() && !attempted.has(message.id)) {
           wasForeground = true;
           seen.delete(message.id);

@@ -73,6 +73,12 @@ internal static class NativeHost
         {
             while (ReadAsync<OverlayCommand>(input, lifetime.Token).GetAwaiter().GetResult() is { } message)
             {
+                if (message.Kind == "foreground")
+                {
+                    ReplyAsync(new { kind = "foreground", message.RequestId,
+                        allowed = GameWindow.BrowserForeground(message.Browser) }).GetAwaiter().GetResult();
+                    continue;
+                }
                 bool current = message.Kind == "ping"
                     || IsCurrentCommand(message, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 if (message.IsFeed)

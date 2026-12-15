@@ -133,6 +133,7 @@ async function nativePipe() {
   for (const message of [
     { kind: "mark", startedAt, x: 4, y: 8, w: 1, h: 4 },
     { kind: "ping" },
+    { kind: "foreground", browser: "unknown", requestId: "test" },
     { kind: "feed", tabs: [], listings: [] },
     { kind: "feed", tabs: [tab], listings: [listing] },
   ]) write(message);
@@ -162,6 +163,7 @@ async function nativePipe() {
       else resolve(received);
     });
   });
+  assert.deepEqual(messages.find(m => m.kind === "foreground"), { kind: "foreground", requestId: "test", allowed: false });
   for (const kind of ["mark", "ping", "feed", "control-result"]) {
     assert.equal(messages.find((message) => message.kind === kind)?.delivered, true);
   }

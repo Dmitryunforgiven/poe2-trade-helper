@@ -557,7 +557,16 @@ async function checkPerTabConfiguration() {
     },
     tabs: { async get(id) { return { id, active: id === 4, windowId: 7 }; } },
   };
-  const workerContext = vm.createContext({ chrome });
+  let permitted = false;
+  chrome.runtime.connectNative = () => {
+    let receive;
+    return {
+      onMessage: { addListener(fn) { receive = fn; } },
+      onDisconnect: { addListener() {} },
+      postMessage(message) { receive({ ...message, allowed: permitted }); },
+    };
+  };
+  const workerContext = vm.createContext({ chrome, Date, setTimeout, clearTimeout });
   vm.runInContext(fs.readFileSync(path.join(extension, "background.js"), "utf8"), workerContext);
   function call(id, message) {
     return new Promise((resolve) => {
@@ -572,6 +581,8 @@ async function checkPerTabConfiguration() {
   await call(5, { type: "save-tab-config", enabled: true, autoClick: true });
   assert.equal(await call(4, { type: "can-auto-click" }), false);
   browserFocused = true;
+  assert.equal(await call(4, { type: "can-auto-click" }), false);
+  permitted = true;
   assert.equal(await call(4, { type: "can-auto-click" }), true);
   assert.equal(await call(5, { type: "can-auto-click" }), false);
 }
@@ -713,6 +724,7 @@ async function checkAutoSwitch() {
   let releaseHoldTimer;
   let requestTimeout;
   let duringReadiness;
+  let onUpdated;
   let automaticClickEligible;
   let onCommand;
   let nativeMessage;
@@ -745,6 +757,7 @@ async function checkAutoSwitch() {
       },
     },
     tabs: {
+      onUpdated: { addListener(fn) { onUpdated = fn; } },
       async query() { return [{ id: 2 }]; },
       async get(id) { return { id, active: id === 2 }; },
       async sendMessage(id, message) {
@@ -796,25 +809,25 @@ async function checkAutoSwitch() {
   browserFocused = true;
   onFocus(6);
   await vm.runInContext("work", workerContext);
-  assert.deepEqual(switches, [[2, "listing-ready", "latest"], [2, true], [7, true], [2, "show-listing", "latest"]]);
+  assert.deepEqual(switches, [[2, "listing-ready", "latest"], [2, true], [2, "show-listing", "latest"]]);
   assert.equal(session.latestListing.shown, true);
 
   onFocus(7);
   await vm.runInContext("work", workerContext);
-  assert.equal(switches.length, 4);
+  assert.equal(switches.length, 3);
 
   onListing({ type: "new-listing", id: "local", foundAt: ++now, focusedLocally: true },
     { tab: { id: 2 }, frameId: 0 });
   fireTimer();
   await vm.runInContext("work", workerContext);
   assert.equal(session.latestListing.id, "local");
-  assert.equal(switches.length, 4);
+  assert.equal(switches.length, 3);
 
   now++;
   onListing({ type: "new-listing", id: "removed", foundAt: now }, { tab: { id: 3 }, frameId: 0 });
   fireTimer();
   await vm.runInContext("work", workerContext);
-  assert.deepEqual(switches.slice(4), [[3, "listing-ready", "removed"]]);
+  assert.deepEqual(switches.slice(3), [[3, "listing-ready", "removed"]]);
 
   profile.pauseUntil = now + 25000;
   now++;
@@ -824,7 +837,7 @@ async function checkAutoSwitch() {
   await vm.runInContext("work", workerContext);
   onFocus(6);
   await vm.runInContext("work", workerContext);
-  assert.equal(switches.length, 5);
+  assert.equal(switches.length, 4);
 
   const duringPause = now;
   profile.pauseUntil = now + 10;
@@ -832,12 +845,12 @@ async function checkAutoSwitch() {
   onListing({ type: "new-listing", id: "late-paused-event", foundAt: duringPause }, { tab: { id: 1 }, frameId: 0 });
   fireTimer();
   await vm.runInContext("work", workerContext);
-  assert.equal(switches.length, 5);
+  assert.equal(switches.length, 4);
   onListing({ type: "new-listing", id: "new-after-pause", foundAt: now }, { tab: { id: 2 }, frameId: 0 });
   fireTimer();
   await vm.runInContext("work", workerContext);
-  assert.deepEqual(switches.slice(5), [
-    [2, "listing-ready", "new-after-pause"], [2, true], [7, true], [2, "show-listing", "new-after-pause"],
+  assert.deepEqual(switches.slice(4), [
+    [2, "listing-ready", "new-after-pause"], [2, true], [2, "show-listing", "new-after-pause"],
   ]);
   const count = switches.length;
   await onCommand("focus-travel-button");
@@ -982,6 +995,18 @@ async function checkAutoSwitch() {
   await vm.runInContext("work", workerContext);
   assert.deepEqual(switches.at(-1), [6, "show-listing", "auto-with-browser-unfocused"]);
   assert.equal(automaticClickEligible, false);
+
+  browserFocused = false;
+  const live = { url: "https://pathofexile2.com/trade/search/poe2/league/query/live", active: false };
+  const start = switches.length;
+  onUpdated(3, { audible: false }, live);
+  onUpdated(3, { audible: true }, { ...live, url: live.url.slice(0, -5) });
+  onUpdated(42, { audible: true }, live);
+  await new Promise(setImmediate);
+  assert.equal(switches.length, start);
+  onUpdated(3, { audible: true }, live);
+  await new Promise(setImmediate);
+  assert.deepEqual(switches.slice(start), [[3, true], [3, "live-sound", undefined]]);
 }
 
 test().catch((error) => {

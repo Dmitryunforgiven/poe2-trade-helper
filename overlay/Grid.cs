@@ -65,6 +65,20 @@ internal sealed record GameWindow(string ProcessName, Rectangle Client, IntPtr H
     private static uint previousProcessId;
     private static string? previousProcessName;
 
+    public static bool BrowserForeground(string? browser)
+    {
+        if (browser is not ("chrome" or "msedge")) return false;
+        var window = GetForegroundWindow();
+        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out uint pid) == 0) return false;
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            return browser.Equals(process.ProcessName, StringComparison.OrdinalIgnoreCase)
+                && window == GetForegroundWindow();
+        }
+        catch (Exception) { return false; }
+    }
+
     public static GameWindow? Foreground()
     {
         IntPtr window = GetForegroundWindow();
