@@ -88,6 +88,7 @@ const context = vm.createContext({
     return sequence;
   },
   clearTimeout: (id) => timers.delete(id),
+  queueMicrotask,
 });
 
 for (const script of scripts) vm.runInContext(script, context);
@@ -185,7 +186,8 @@ async function test() {
   second.button.textContent = "Travel to Hideout";
   observe();
   await runTimers();
-  assert.equal(first.button.clicks, 1);
+  assert.equal(first.button.clicks, 2);
+  await runTimers();
   assert.equal(second.button.clicks, 1);
 
   const removed = listing("removed");
@@ -695,7 +697,86 @@ async function test() {
   await checkReconnectLiveTabs();
   await checkPerTabConfiguration();
   await checkPopupWithoutCommands();
+  location.pathname = route + "/live";
+  observe();
+  onStorage({ tradeDebugEnabled: { newValue: true } }, "local");
+  const diagnosticSearch = { closest: () => true };
+  document.activeElement = diagnosticSearch;
+  const whileEditing = listing("while-editing");
+  rows.unshift(whileEditing);
+  observe();
+  const editingNotice = notices.find((entry) => entry.type === "new-listing" && entry.id === whileEditing.dataset.id);
+  assert.equal(document.activeElement, diagnosticSearch);
+  assert.equal(message("show-listing", undefined, editingNotice), true);
+  const clickControl = (title) => events.get("click")({
+    isTrusted: true, target: { closest: (selector) => selector === "button.direct-btn" ? null : { title } },
+  });
+  clickControl("Search");
+  document.activeElement = document.body;
+  events.get("focusout")({ target: diagnosticSearch });
+  await Promise.resolve();
+  assert.equal(document.activeElement, whileEditing.button);
+  clickControl("Refresh");
+  events.get("keydown")({ key: "Tab", code: "Tab", isTrusted: true });
+  events.get("keydown")({ key: "private typed text", code: "KeyA", isTrusted: true });
+  assert.ok(notices.some((entry) => entry.event === "user-control-click" && entry.reason === "search"));
+  assert.ok(notices.some((entry) => entry.event === "user-control-click" && entry.reason === "refresh"));
+  assert.ok(notices.some((entry) => entry.event === "keydown" && entry.reason === "Tab"));
+  assert.equal(JSON.stringify(notices).includes("private typed text"), false);
+  document.activeElement = null;
+  focused = false;
+  events.get("blur")();
+  focused = true;
+  events.get("focus")();
+  const afterUserTabSwitch = listing("after-user-tab-switch");
+  rows.unshift(afterUserTabSwitch);
+  observe();
+  assert.equal(document.activeElement, afterUserTabSwitch.button);
+  onStorage({ tradeDebugEnabled: { newValue: false } }, "local");
+  const debugCount = notices.filter((entry) => entry.type === "trade-debug").length;
+  clickControl("Refresh");
+  assert.equal(notices.filter((entry) => entry.type === "trade-debug").length, debugCount);
+
+  await checkDebugLog();
   console.log("Live Search behavior checks passed.");
+}
+
+async function checkDebugLog() {
+  const values = {};
+  const listeners = [];
+  let settingsChanged;
+  const chrome = {
+    runtime: { onMessage: { addListener: (listener) => listeners.push(listener) } },
+    storage: {
+      local: { async get(defaults) { return defaults; } },
+      session: {
+        async get(defaults) { return { ...defaults, ...values }; },
+        async set(items) { Object.assign(values, items); },
+        async remove(key) { delete values[key]; },
+      },
+      onChanged: { addListener(listener) { settingsChanged = listener; } },
+    },
+    tabs: {},
+    windows: { onFocusChanged: { addListener() {} } },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(extension, "background.js"), "utf8"), {
+    chrome, setTimeout, clearTimeout,
+  });
+  const record = () => listeners[0]({ type: "trade-debug", event: "keydown", reason: "Tab" },
+    { tab: { id: 8 }, frameId: 0 });
+  const call = (type) => new Promise((resolve) => listeners[0]({ type }, {}, resolve));
+  await Promise.resolve();
+  record();
+  assert.equal((await call("trade-debug-read")).length, 0);
+  settingsChanged({ tradeDebugEnabled: { newValue: true } }, "local");
+  for (let index = 0; index < 1502; index++) record();
+  const result = await call("trade-debug-read");
+  assert.equal(result.length, 1500);
+  assert.equal(result.at(-1).tabId, 8);
+  assert.equal(result.at(-1).reason, "Tab");
+  record();
+  await call("trade-debug-clear");
+  assert.equal((await call("trade-debug-read")).length, 0);
 }
 
 async function checkPrices() {

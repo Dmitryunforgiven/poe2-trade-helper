@@ -3,6 +3,35 @@ globalThis.importScripts?.("settings.js");
 let incoming = [];
 let switchTimer = null;
 let work = Promise.resolve();
+let debugEnabled = false;
+let debugWork = Promise.resolve();
+let debugBuffer = [];
+let debugTimer;
+const debugKey = "tradeDebugLog";
+chrome.storage?.local?.get({ tradeDebugEnabled: false }).then(({ tradeDebugEnabled }) => {
+  debugEnabled = tradeDebugEnabled;
+}).catch(() => {});
+
+function logTrade(event, tabId, id, fields = {}) {
+  if (!debugEnabled) return;
+  debugBuffer.push({ at: Date.now(), event, tabId, listing: id?.slice?.(0, 12), ...fields });
+  debugTimer ??= setTimeout(flushTradeLog, 100);
+}
+
+function flushTradeLog() {
+  if (debugTimer !== undefined) clearTimeout(debugTimer);
+  debugTimer = undefined;
+  const entries = debugBuffer;
+  debugBuffer = [];
+  if (!entries.length) return debugWork;
+  debugWork = debugWork.then(async () => {
+    const stored = await chrome.storage.session.get({ [debugKey]: [] });
+    await chrome.storage.session.set({ [debugKey]: [...stored[debugKey], ...entries].slice(-1500) });
+  }).catch(() => {});
+  return debugWork;
+}
+
+chrome.tabs.onActivated?.addListener(({ tabId, windowId }) => logTrade("tab-activated", tabId, null, { windowId }));
 const overlayHost = "com.poe2.grid_overlay";
 let overlayPort = null;
 let lastOverlayRequest = 0;
@@ -37,6 +66,7 @@ chrome.storage?.local?.get(profileDefaults).then((settings) => {
   if (feedTabs.size) sendFeed();
 }).catch(() => {});
 chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === "local" && changes.tradeDebugEnabled) debugEnabled = changes.tradeDebugEnabled.newValue === true;
   if (area !== "local" || !changes.delays && !changes.pauseUntil) return;
   overlaySettings = {
     pauseUntil: changes.pauseUntil ? changes.pauseUntil.newValue ?? 0 : overlaySettings.pauseUntil,
@@ -155,15 +185,24 @@ function browserForeground() {
 }
 
 async function canAutoClick(tabId, windowId, foundAt, quote) {
-  if (!Number.isFinite(foundAt) || foundAt <= focusChangedAt) return false;
+  const reject = (reason) => {
+    logTrade("authorization-denied", tabId, null, { foundAt, reason });
+    return false;
+  };
+  if (!Number.isFinite(foundAt) || foundAt <= focusChangedAt) return reject("listing-predates-window-focus");
   const generation = focusGeneration;
   const [config, tab, browser] = await Promise.all([
     getTabConfig(tabId), chrome.tabs.get(tabId), chrome.windows.get(windowId),
   ]);
-  if (!config.enabled || !config.autoClick || !withinPriceLimit(quote, config.priceLimits)
-      || !tab.active || tab.windowId !== browser.id
-      || browser.focused !== true || browser.state === "minimized" || generation !== focusGeneration) return false;
-  return await browserForeground() && generation === focusGeneration;
+  if (!config.enabled || !config.autoClick) return reject("auto-disabled");
+  if (!withinPriceLimit(quote, config.priceLimits)) return reject("price-outside-limit");
+  if (!tab.active || tab.windowId !== browser.id || browser.focused !== true || browser.state === "minimized") {
+    return reject("browser-or-tab-inactive");
+  }
+  if (generation !== focusGeneration) return reject("window-focus-changed");
+  if (!await browserForeground()) return reject("windows-foreground-denied-or-timeout");
+  if (generation !== focusGeneration) return reject("window-focus-changed");
+  return true;
 }
 
 function getOverlayPort() {
@@ -321,9 +360,28 @@ function recordOverlay(state) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (!sender.tab && message.type === "trade-debug-read") {
+    flushTradeLog().then(() => chrome.storage.session.get({ [debugKey]: [] }))
+      .then((stored) => reply(stored[debugKey]), () => reply(null));
+    return true;
+  }
+  if (!sender.tab && message.type === "trade-debug-clear") {
+    if (debugTimer !== undefined) clearTimeout(debugTimer);
+    debugTimer = undefined;
+    debugBuffer = [];
+    debugWork = debugWork.then(() => chrome.storage.session.remove(debugKey)).catch(() => {});
+    debugWork.then(() => reply(true));
+    return true;
+  }
   if (sender.tab && sender.frameId === 0) {
     const tabId = sender.tab.id;
-    if (message.type === "feed-tab") {
+    if (message.type === "trade-debug") {
+      logTrade(String(message.event).slice(0, 60), tabId, message.id, {
+        reason: typeof message.reason === "string" ? message.reason.slice(0, 60) : undefined,
+        delay: Number.isFinite(message.delay) ? message.delay : undefined,
+      });
+      return;
+    } else if (message.type === "feed-tab") {
       if (message.available === false || message.available !== true && !message.enabled) {
         removeFeedTab(tabId);
         return;
@@ -389,6 +447,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if ((message.type === "overlay-mark" || message.type === "overlay-clear")
       && sender.tab && sender.frameId === 0) {
+    logTrade(message.type, sender.tab.id);
     if (message.startedAt < lastOverlayRequest) return;
     lastOverlayRequest = message.startedAt;
     try {
@@ -411,6 +470,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       || typeof message.id !== "string" || !Number.isFinite(message.foundAt)) return;
 
   const alternatives = Array.isArray(message.alternatives) ? message.alternatives.slice(0, 7) : [];
+  logTrade("listing-queued", sender.tab.id, message.id, { foundAt: message.foundAt, alternatives: alternatives.length });
   for (const candidate of [...alternatives.reverse(), message]) {
     if (typeof candidate?.id !== "string" || !Number.isFinite(candidate.foundAt)) continue;
     incoming.unshift({ tabId: sender.tab.id, id: candidate.id, foundAt: candidate.foundAt,
@@ -485,6 +545,7 @@ chrome.tabs.onUpdated?.addListener((tabId, change, tab) => {
   if (change.audible !== true || !liveTabUrl.test(tab.url)) return;
   const sequence = ++lastSound;
   const foundAt = Date.now();
+  logTrade("live-sound", tabId);
   (async () => {
     const config = await getTabConfig(tabId);
     if (!config.enabled || !await mayShow({ foundAt })) return;
@@ -550,6 +611,7 @@ async function selectListing(batch, allowAutoClick = true) {
   const deferred = [];
   for (const candidate of candidates) {
     const result = await showLatestListing(candidate, allowAutoClick);
+    logTrade("selection-result", candidate.tabId, candidate.id, { result });
     if (result === "unavailable") continue;
     if (result === "deferred") {
       deferred.push(candidate);
@@ -574,7 +636,12 @@ async function sendListingRequest(tabId, request) {
   try {
     return await Promise.race([
       chrome.tabs.sendMessage(tabId, request, { frameId: 0 }),
-      new Promise((resolve) => { timeout = setTimeout(resolve, 750, false); }),
+      new Promise((resolve) => {
+        timeout = setTimeout(() => {
+          logTrade("request-timeout", tabId, request.id, { request: request.type });
+          resolve(false);
+        }, 750);
+      }),
     ]);
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);
@@ -582,18 +649,23 @@ async function sendListingRequest(tabId, request) {
 }
 
 async function showLatestListing(candidate, allowAutoClick = true) {
-  if (Date.now() - candidate.foundAt > 60000 || !await mayShow(candidate)) return "unavailable";
+  const result = (outcome, reason) => {
+    logTrade("selection-check", candidate.tabId, candidate.id, { reason });
+    return outcome;
+  };
+  if (Date.now() - candidate.foundAt > 60000) return result("unavailable", "expired");
+  if (!await mayShow(candidate)) return result("unavailable", "paused");
 
   try {
     const config = await getTabConfig(candidate.tabId);
-    if (!config.enabled) return "unavailable";
-    if (holdingListing()) return "deferred";
+    if (!config.enabled) return result("unavailable", "disabled");
+    if (holdingListing()) return result("deferred", "demand-hold");
     if (candidate.shown && (await chrome.tabs.get(candidate.tabId)).active) return "shown";
     let browserWindow = config.autoClick ? await chrome.windows.getLastFocused() : null;
     if (browserWindow && candidate.receivedWhileFocused === undefined) {
       candidate.receivedWhileFocused = browserWindow.focused;
     }
-    if (browserWindow?.focused === false) return "deferred";
+    if (browserWindow?.focused === false) return result("deferred", "browser-background");
     const request = { id: candidate.id, foundAt: candidate.foundAt };
     const ready = await sendListingRequest(candidate.tabId, { ...request, type: "listing-ready" });
     if (!ready) return "unavailable";

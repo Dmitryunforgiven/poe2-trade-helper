@@ -42,6 +42,10 @@ Turn on **Auto-teleport** separately when ready. Turning it off keeps the limits
 
 If listings stop appearing, use **Reconnect trade tabs** and **Check overlay connection** in the extension popup.
 
+## Record a diagnostic log
+
+Open the extension popup, expand **Diagnostics**, and check **Log events across all trade tabs**. Reproduce the issue, then choose **Download log** to save a JSON file. The log shows tab activation, keyboard actions, listing detection, focus attempts, auto-click decisions and demand confirmation. It records key categories and modifiers without capturing typed text or account details. Chrome keeps the latest 1,500 events for the current browser session. **Clear log** clears the current session’s recording.
+
 Before enabling auto-click, review the [Grinding Gear Games Terms of Use](https://pathofexile2.com/legal/terms-of-use-and-privacy-policy).
 
 ## Offline tests

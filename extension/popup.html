@@ -89,5 +89,13 @@
   <button id="overlay-demo" type="button">Send test highlight</button>
   <p id="overlay-status" role="status"></p>
   <p id="overlay-delivery" class="hint" role="status"></p>
+  <details id="debug-settings">
+    <summary>Diagnostics</summary>
+    <label class="autoclick-option"><input id="debug-enabled" type="checkbox"> Log events across all trade tabs</label>
+    <p class="hint">Keeps the latest 1,500 events until Chrome closes. Typed text and account details are excluded.</p>
+    <button id="debug-export" type="button">Download log</button>
+    <button id="debug-clear" type="button">Clear log</button>
+    <p id="debug-status" role="status"></p>
+  </details>
 </body>
 </html>

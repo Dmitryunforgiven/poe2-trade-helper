@@ -428,3 +428,50 @@ document.querySelector("#overlay-demo").addEventListener("click", () => testOver
 chrome.storage.session.get("overlayDelivery").then(({ overlayDelivery }) => {
   if (overlayDelivery) document.querySelector("#overlay-delivery").textContent = overlayDelivery;
 }).catch(() => {});
+
+const debugEnabled = document.querySelector("#debug-enabled");
+const debugStatus = document.querySelector("#debug-status");
+chrome.storage.local.get({ tradeDebugEnabled: false }).then(({ tradeDebugEnabled }) => {
+  debugEnabled.checked = tradeDebugEnabled;
+}).catch(() => {});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.tradeDebugEnabled) {
+    debugEnabled.checked = changes.tradeDebugEnabled.newValue === true;
+  }
+});
+debugEnabled.addEventListener("change", async () => {
+  try {
+    await chrome.storage.local.set({ tradeDebugEnabled: debugEnabled.checked });
+    debugStatus.textContent = debugEnabled.checked ? "Logging is on." : "Logging is off.";
+  } catch {
+    debugStatus.textContent = "Could not save diagnostics settings.";
+  }
+});
+document.querySelector("#debug-export").addEventListener("click", async () => {
+  try {
+    const tradeDebugLog = await chrome.runtime.sendMessage({ type: "trade-debug-read" });
+    if (!Array.isArray(tradeDebugLog)) throw new Error();
+    if (!tradeDebugLog.length) {
+      debugStatus.textContent = "No recorded events.";
+      return;
+    }
+    const output = { version: chrome.runtime.getManifest().version, exportedAt: new Date().toISOString(), events: tradeDebugLog };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(output, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `poe2-trade-debug-${Date.now()}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    debugStatus.textContent = `Exported ${tradeDebugLog.length} events.`;
+  } catch {
+    debugStatus.textContent = "Could not download diagnostics.";
+  }
+});
+document.querySelector("#debug-clear").addEventListener("click", async () => {
+  try {
+    if (!await chrome.runtime.sendMessage({ type: "trade-debug-clear" })) throw new Error();
+    debugStatus.textContent = "Log cleared.";
+  } catch {
+    debugStatus.textContent = "Could not clear the log.";
+  }
+});

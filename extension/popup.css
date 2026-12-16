@@ -53,3 +53,6 @@ button:disabled { opacity: .5; cursor: default; }
 #price-fields .hint { margin: 6px 0; }
 #price-status { font-size: 12px; color: #f0cd89; }
 #price-status:empty { display: none; }
+#debug-settings { margin-top: 12px; border-top: 1px solid #536059; padding-top: 10px; }
+#debug-settings > summary { cursor: pointer; margin-bottom: 8px; }
+#debug-status:empty { display: none; }
