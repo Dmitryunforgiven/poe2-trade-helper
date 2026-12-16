@@ -465,3 +465,43 @@ for (const reason of ["control", "text selection", "secondary button", "cancelle
     noClicks(b);
   });
 }
+
+for (const [button, down, up] of [[3, "pointerdown", "pointerup"], [4, "mousedown", "mouseup"],
+  [3, "mousedown", "auxclick"]]) {
+  test(`F26 · Side button ${button} restores focus while held and on ${up}`, async () => {
+    const { b, tab } = await setup();
+    const listing = await tab.add(5);
+    await b.advance(2000);
+    const event = { isTrusted: true, isPrimary: true, pointerType: "mouse", target: tab.document.body, button };
+    tab.document.emit(down, event);
+    listing.button.blur();
+    await b.advance(0);
+    assert.equal(active(tab), listing.button);
+    listing.button.blur();
+    tab.document.emit(up, event);
+    await b.advance(0);
+    assert.equal(active(tab), listing.button);
+    noClicks(b);
+  });
+}
+
+for (const action of ["navigate back", "focus an editor", "switch tabs"]) {
+  test(`F27 · A side button cannot restore listing focus after ${action}`, async () => {
+    const { b, tab } = await setup();
+    const other = b.open(2, false);
+    const listing = await tab.add(5);
+    await b.advance(2000);
+    const event = { isTrusted: true, isPrimary: true, pointerType: "mouse", target: tab.document.body, button: 3 };
+    tab.document.emit("pointerdown", event);
+    listing.button.blur();
+    const editor = { closest: selector => selector.includes("input") ? editor : null };
+    if (action === "navigate back") tab.navigate(tab.search);
+    if (action === "focus an editor") tab.focusElement(editor);
+    if (action === "switch tabs") b.activate(2);
+    tab.document.emit("pointerup", event);
+    await b.advance(0);
+    assert.equal(active(tab), action === "focus an editor" ? editor : tab.document.body);
+    if (action === "switch tabs") assert.equal(active(other), other.document.body);
+    noClicks(b);
+  });
+}

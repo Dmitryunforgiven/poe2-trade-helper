@@ -202,8 +202,8 @@
   }
 
   document.addEventListener("click", (event) => {
-    const saved = backgroundClick;
-    backgroundClick = null;
+    const saved = backgroundClick?.mouseButton === 0 ? backgroundClick : null;
+    if (saved) backgroundClick = null;
     if (!enabled || !livePath.test(location.pathname) || !event.isTrusted || !isForeground()) return;
     if (saved && event.button === 0 && event.detail > 0 && !hasTravelKeyModifiers(event)
         && !event.target.closest?.(interactiveSelector)) {
@@ -226,20 +226,49 @@
     }
   }, true);
 
-  // Only a completed click on non-interactive page content preserves travel focus.
-  document.addEventListener("pointerdown", (event) => {
+  function isSideButton(button) {
+    return button === 3 || button === 4;
+  }
+
+  function rememberMouseFocus(event) {
     if (!event.isTrusted) return;
     restoreFocusUntil = 0;
     backgroundClick = null;
+    const sideButton = isSideButton(event.button);
     if (!enabled || Date.now() < pauseUntil || !livePath.test(location.pathname) || !isForeground()
-        || event.button !== 0 || event.isPrimary === false || (event.pointerType && event.pointerType !== "mouse")
-        || hasTravelKeyModifiers(event)
-        || event.target?.closest?.(interactiveSelector)) return;
+        || event.isPrimary === false || (event.pointerType && event.pointerType !== "mouse")
+        || (!sideButton && (event.button !== 0 || hasTravelKeyModifiers(event)
+          || event.target?.closest?.(interactiveSelector)))) return;
     const button = document.activeElement?.closest?.("button.direct-btn");
     const row = button?.closest(rowSelector);
+    if (sideButton) log("side-mouse-button", row?.dataset.id, event.button === 3 ? "x1-pressed" : "x2-pressed");
     if (!row || (button !== getTravelButton(row) && button !== getDemandButton(row))) return;
-    backgroundClick = { button, row, path: location.pathname, scan: listingScan, focus: pendingFocus, lostFocusAt };
+    backgroundClick = { button, row, path: location.pathname, scan: listingScan, focus: pendingFocus, lostFocusAt,
+      mouseButton: event.button };
+    if (sideButton) {
+      const saved = backgroundClick;
+      setTimeout(() => {
+        if (backgroundClick === saved) restoreFocusAfterClick(saved);
+      }, 0);
+    }
+  }
+
+  function releaseSideButton(event) {
+    if (!event.isTrusted || !isSideButton(event.button) || backgroundClick?.mouseButton !== event.button) return;
+    const saved = backgroundClick;
+    log("side-mouse-button", saved.row.dataset.id, event.button === 3 ? "x1-released" : "x2-released");
+    backgroundClick = null;
+    setTimeout(() => restoreFocusAfterClick(saved), 0);
+  }
+
+  document.addEventListener("pointerdown", rememberMouseFocus, true);
+  // Mouse events also cover pressing a side button while another mouse button is held.
+  document.addEventListener("mousedown", (event) => {
+    if (isSideButton(event.button) && backgroundClick?.mouseButton !== event.button) rememberMouseFocus(event);
   }, true);
+  document.addEventListener("pointerup", releaseSideButton, true);
+  document.addEventListener("mouseup", releaseSideButton, true);
+  document.addEventListener("auxclick", releaseSideButton, true);
   document.addEventListener("pointercancel", () => { backgroundClick = null; }, true);
   document.addEventListener("focusin", (event) => {
     if (Date.now() >= restoreFocusUntil || !pendingFocus || event.target === pendingFocus.button
@@ -253,7 +282,7 @@
   document.addEventListener("keydown", (event) => {
     if (debugEnabled && enabled && event.isTrusted && !event.repeat) {
       const key = travelKey && event.code === travelKey.code ? "travel-key" : event.code === "Space" ? "Space"
-        : /^(?:Enter|Escape|Tab|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|F(?:[1-9]|1[0-2]))$/.test(event.key)
+        : /^(?:Enter|Escape|Tab|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|F(?:[1-9]|1\d|2[0-4]))$/.test(event.key)
           ? event.key : "other";
       const modifiers = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Meta"]
         .filter(Boolean);
@@ -261,6 +290,7 @@
     }
     if (event.isTrusted && /^(?:Tab|Escape|Arrow(?:Up|Down|Left|Right)|Home|End|Page(?:Up|Down))$/.test(event.key)) {
       restoreFocusUntil = 0;
+      backgroundClick = null;
     }
     if (!event.repeat && event.code === travelKeyDown) travelKeyDown = "";
     if (!enabled || !livePath.test(location.pathname)) return;
@@ -532,7 +562,9 @@
     for (const candidate of candidates.values()) {
       if (candidate.detectedInScan > saved.scan && !candidate.gone && candidate.row?.isConnected) return;
     }
-    if (focusTravelButton(row)) log("focus-restored-after-page-click", row.dataset.id);
+    if (focusTravelButton(row)) {
+      log(isSideButton(saved.mouseButton) ? "focus-restored-after-side-button" : "focus-restored-after-page-click", row.dataset.id);
+    }
   }
 
   function focusFreshListing(request) {
