@@ -3,6 +3,8 @@
   globalThis.poeTravelContentReady = true;
   const livePath = /^\/trade\/search\/poe2\/[^/]+\/[^/]+\/live\/?$/;
   const rowSelector = ".resultset .row[data-id]:not(.exchange)";
+  const interactiveSelector = "button, a[href], input, textarea, select, option, label, summary, audio, video, "
+    + "[contenteditable], [tabindex], [role], [aria-label], [aria-controls], [title]";
   const seen = new Set();
   const attempted = new Set();
   const pending = new Map();
@@ -35,6 +37,7 @@
   let travelKeyDown = "";
   let manualFocusUntil = 0;
   let pendingFocus = null;
+  let backgroundClick = null;
   let debugEnabled = false;
   let delays = delayDefaults;
 
@@ -199,7 +202,13 @@
   }
 
   document.addEventListener("click", (event) => {
+    const saved = backgroundClick;
+    backgroundClick = null;
     if (!enabled || !livePath.test(location.pathname) || !event.isTrusted || !isForeground()) return;
+    if (saved && event.button === 0 && event.detail > 0 && !hasTravelKeyModifiers(event)
+        && !event.target.closest?.(interactiveSelector)) {
+      setTimeout(() => restoreFocusAfterClick(saved), 0);
+    }
     const button = event.target.closest?.("button.direct-btn");
     const row = button?.closest(rowSelector);
     if (row) {
@@ -217,10 +226,21 @@
     }
   }, true);
 
-  // A deliberate mouse or keyboard selection takes priority over restoration.
+  // Only a completed click on non-interactive page content preserves travel focus.
   document.addEventListener("pointerdown", (event) => {
-    if (event.isTrusted) restoreFocusUntil = 0;
+    if (!event.isTrusted) return;
+    restoreFocusUntil = 0;
+    backgroundClick = null;
+    if (!enabled || Date.now() < pauseUntil || !livePath.test(location.pathname) || !isForeground()
+        || event.button !== 0 || event.isPrimary === false || (event.pointerType && event.pointerType !== "mouse")
+        || hasTravelKeyModifiers(event)
+        || event.target?.closest?.(interactiveSelector)) return;
+    const button = document.activeElement?.closest?.("button.direct-btn");
+    const row = button?.closest(rowSelector);
+    if (!row || (button !== getTravelButton(row) && button !== getDemandButton(row))) return;
+    backgroundClick = { button, row, path: location.pathname, scan: listingScan, focus: pendingFocus, lostFocusAt };
   }, true);
+  document.addEventListener("pointercancel", () => { backgroundClick = null; }, true);
   document.addEventListener("focusin", (event) => {
     if (Date.now() >= restoreFocusUntil || !pendingFocus || event.target === pendingFocus.button
         || !event.target?.closest?.("button.direct-btn")) return;
@@ -498,6 +518,21 @@
     const focused = document.activeElement === button;
     log("focus-attempt", row.dataset.id, focused ? "focused" : "rejected");
     return focused ? button : null;
+  }
+
+  function restoreFocusAfterClick(saved) {
+    if (!enabled || !isForeground() || location.pathname !== saved.path || Date.now() < pauseUntil
+        || lostFocusAt !== saved.lostFocusAt
+        || pendingFocus !== saved.focus || window.getSelection?.()?.isCollapsed === false) return;
+    const activeElement = document.activeElement;
+    if (activeElement && activeElement !== document.body && activeElement !== document.documentElement) return;
+    const { row, button } = saved;
+    if (!row.isConnected || !button.isConnected || isUnavailable(row)
+        || (button !== getTravelButton(row) && button !== getDemandButton(row))) return;
+    for (const candidate of candidates.values()) {
+      if (candidate.detectedInScan > saved.scan && !candidate.gone && candidate.row?.isConnected) return;
+    }
+    if (focusTravelButton(row)) log("focus-restored-after-page-click", row.dataset.id);
   }
 
   function focusFreshListing(request) {
@@ -879,6 +914,7 @@
   window.addEventListener("focus", () => { log("page-focus"); updateConfirmation(); onActivation(); });
   function disarmOnFocusLoss() {
     log("page-blur");
+    backgroundClick = null;
     autoConfirmations.clear();
     if (confirmation?.automatic) endConfirmation();
     travelKeyDown = "";

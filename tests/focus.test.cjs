@@ -410,3 +410,58 @@ test("F23 · Listings rendered in the same millisecond keep their observation or
   assert.equal(active(tab), newer.button);
   noClicks(b);
 });
+
+function clickPage(tab, { target = tab.document.body, button = 0, afterPress, selection = false } = {}) {
+  const event = { isTrusted: true, isPrimary: true, target, button, detail: 1 };
+  tab.document.emit("pointerdown", event);
+  tab.focusElement(tab.document.body);
+  afterPress?.();
+  tab.window.getSelection = () => ({ isCollapsed: !selection });
+  tab.document.emit("click", event);
+}
+
+for (const demand of [false, true]) {
+  test(`F24 · A background mouse click preserves ${demand ? "Teleport anyway?" : "Travel to Hideout"}`, async () => {
+    const { b, tab } = await setup();
+    const listing = await tab.add(5, "divine", { disabled: demand });
+    if (demand) {
+      listing.button.textContent = "Teleport anyway?";
+      listing.button.disabled = false;
+      tab.render();
+    }
+    await b.advance(2000);
+    assert.equal(active(tab), listing.button);
+    clickPage(tab);
+    await b.advance(0);
+    assert.equal(active(tab), listing.button);
+    noClicks(b);
+  });
+}
+
+for (const reason of ["control", "text selection", "secondary button", "cancelled pointer", "sold listing", "new listing loading"]) {
+  test(`F25 · A click cannot reinstate the old travel target after ${reason}`, async () => {
+    const { b, tab } = await setup();
+    const listing = await tab.add(5);
+    await b.advance(100);
+    const control = { closest: selector => selector.startsWith("button, a[href]") ? control : null };
+    let update;
+    clickPage(tab, {
+      selection: reason === "text selection",
+      target: reason === "control" ? control : tab.document.body,
+      button: reason === "secondary button" ? 2 : 0,
+      afterPress() {
+        if (reason === "control") tab.focusElement(control);
+        if (reason === "cancelled pointer") tab.document.emit("pointercancel");
+        if (reason === "sold listing") {
+          listing.button.textContent = "Item sold";
+          tab.render();
+        }
+        if (reason === "new listing loading") update = tab.add(6, "divine", { disabled: true });
+      },
+    });
+    await update;
+    await b.advance(0);
+    assert.equal(active(tab), reason === "control" ? control : tab.document.body);
+    noClicks(b);
+  });
+}
