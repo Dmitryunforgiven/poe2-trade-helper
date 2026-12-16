@@ -12,6 +12,7 @@
   const confirmationGrace = 2000;
   let feedCleanup = null;
   let trackedPath = null;
+  let listingScan = 0;
   let active = null;
   let armedPath = null;
   let enabled = false;
@@ -238,7 +239,9 @@
         .filter(Boolean);
       log("keydown", null, [...modifiers, key].join("+"));
     }
-    if (event.isTrusted && event.key === "Tab") restoreFocusUntil = 0;
+    if (event.isTrusted && /^(?:Tab|Escape|Arrow(?:Up|Down|Left|Right)|Home|End|Page(?:Up|Down))$/.test(event.key)) {
+      restoreFocusUntil = 0;
+    }
     if (!event.repeat && event.code === travelKeyDown) travelKeyDown = "";
     if (!enabled || !livePath.test(location.pathname)) return;
     const enter = event.key === "Enter";
@@ -303,11 +306,13 @@
 
     const rows = new Map(Array.from(getRows(), (row) => [row.dataset.id, row]));
     const now = Date.now();
+    const detectedInScan = ++listingScan;
     const paused = now < pauseUntil;
     if (paused) {
       for (const id of rows.keys()) known.add(id);
     }
     let checkAgain = Infinity;
+    let newestEntry = null;
     const actionableListings = [];
     const gone = [];
     const feed = [];
@@ -329,7 +334,7 @@
     }
     for (const [id, row] of rows) {
       if (!known.has(id)) {
-        candidates.set(id, { foundAt: now, row });
+        candidates.set(id, { foundAt: now, detectedInScan, row });
         log("listing-detected", id);
       }
       const candidate = candidates.get(id);
@@ -344,7 +349,10 @@
           candidate.gone = false;
           candidate.switchReported = candidate.seeded === true;
           candidate.details = null;
-          if (!candidate.seeded) candidate.foundAt = now;
+          if (!candidate.seeded) {
+            candidate.foundAt = now;
+            candidate.detectedInScan = detectedInScan;
+          }
         }
         let removalAt = Infinity;
         if (actionable) {
@@ -362,6 +370,7 @@
           if (confirmation?.id === id) endConfirmation();
           continue;
         }
+        if (!candidate.seeded && (!newestEntry || compareRecency(candidate, newestEntry) > 0)) newestEntry = candidate;
         checkAgain = Math.min(checkAgain, removalAt);
         if (paused && !candidate.announced) continue;
         if (!paused && actionable && !candidate.switchReported) {
@@ -379,12 +388,12 @@
         feed.push({ id, foundAt: candidate.foundAt, state, seeded: candidate.seeded, ...detail });
       }
     }
-    clearStaleTravelFocus(rows.values().next().value);
+    clearStaleTravelFocus(newestEntry);
     if (actionableListings.length) {
-      actionableListings.sort((a, b) => b.foundAt - a.foundAt);
+      actionableListings.sort((a, b) => compareRecency(candidates.get(b.id), candidates.get(a.id)));
       const [newest, ...alternatives] = actionableListings;
       // A late button on an older row must not displace a newer usable row.
-      if (newestAction?.foundAt === newest.foundAt || !newerActionAvailable(newest)) {
+      if (!newerActionAvailable(newest)) {
         newestAction = newest;
         const focusedLocally = focusFreshListing(newest);
         notify({ type: "new-listing", ...newest, focusedLocally: focusedLocally && !autoClick,
@@ -453,24 +462,31 @@
     return row?.isConnected && row.matches(rowSelector) && row.dataset.id === message.id ? row : null;
   }
 
+  function compareRecency(a, b) {
+    return a.foundAt - b.foundAt || (a.detectedInScan ?? 0) - (b.detectedInScan ?? 0);
+  }
+
   function newerActionAvailable(request) {
-    if (!newestAction || newestAction.id === request.id || newestAction.foundAt < request.foundAt) return false;
+    if (!newestAction || newestAction.id === request.id) return false;
+    if (compareRecency(candidates.get(newestAction.id) ?? newestAction, candidates.get(request.id) ?? request) <= 0) return false;
     const row = getCandidateRow(newestAction);
     return Boolean(row && !isUnavailable(row) && (getTravelButton(row, false) || getDemandButton(row, false)));
   }
 
-  function clearStaleTravelFocus(top) {
-    const entry = top && candidates.get(top.dataset.id);
-    if (!entry || entry.seeded || entry.gone) return;
+  function clearStaleTravelFocus(entry) {
+    if (!entry) return;
     if (!isForeground() || Date.now() < manualFocusUntil || Date.now() < pauseUntil
         || currentConfirmation() || isEditing()) return;
     const previous = document.activeElement?.closest?.("button.direct-btn");
     const previousRow = previous?.closest(rowSelector);
     if (!previousRow || getTravelButton(previousRow, false) !== previous) return;
-    if (top === previousRow || (entry.hadAction && (getTravelButton(top) || getDemandButton(top)))) return;
-    // The top result has arrived but its action is still loading.
+    const previousEntry = candidates.get(previousRow.dataset.id);
+    if (entry.row === previousRow || (previousEntry && compareRecency(entry, previousEntry) <= 0)
+        || getTravelButton(entry.row) || getDemandButton(entry.row)) return;
+    // Keep an older button from receiving Enter while a newer result is loading.
     if (pendingFocus?.request.id === previousRow.dataset.id) pendingFocus = null;
     if (shownListing?.id === previousRow.dataset.id) shownListing = null;
+    log("stale-focus-cleared", previousRow.dataset.id, "newer-listing-loading");
     previous.blur();
   }
 
@@ -514,6 +530,7 @@
   function retryFocus() {
     if (!pendingFocus || focusRetry !== null || pendingFocus.retries >= 6) return;
     const delay = 25 * 2 ** pendingFocus.retries++;
+    log("focus-retry-scheduled", pendingFocus.request.id, null, delay);
     focusRetry = setTimeout(() => {
       focusRetry = null;
       focusAfterActivation();
@@ -529,7 +546,6 @@
       if (newestAction && newestAction.id !== shownListing?.id && Date.now() >= manualFocusUntil
           && getCandidateRow(newestAction)) focusFreshListing(newestAction);
       focusAfterActivation();
-      clearStaleTravelFocus(getRows()[0]);
     }
     scan();
   }
@@ -543,6 +559,7 @@
     }
     if (currentConfirmation()?.button || isEditing()) return;
     const activeElement = document.activeElement;
+    if (button && restoreFocusUntil === 0) return;
     if (button && activeElement === button && button.isConnected !== false) return;
     if (button && activeElement && activeElement !== document.body
         && (Date.now() >= restoreFocusUntil || !activeElement.closest?.("button.direct-btn"))) return;
@@ -890,6 +907,9 @@
   document.addEventListener("focusout", (event) => {
     if (pendingFocus?.button && event.target === pendingFocus.button) {
       log("listing-focus-lost", pendingFocus.request.id);
+      if (Date.now() < restoreFocusUntil && (!event.relatedTarget || event.relatedTarget === document.body)) {
+        retryFocus();
+      }
     }
     if (pendingFocus && !pendingFocus.button) queueMicrotask(focusAfterActivation);
   });
@@ -917,6 +937,7 @@
       reply(Boolean(focusTravelButton(row)));
     } else if (message.type === "listing-ready" || message.type === "show-listing") {
       if (!message.manual && newerActionAvailable(message)) {
+        log(message.type, message.id, "superseded");
         reply(false);
         return;
       }

@@ -384,9 +384,28 @@ internal sealed class ListingFeed : Form
         bool stayedOpen = itemPreview.Visible && dismissals == 0 && hovered?.Listing.Fee == "54,200";
         TrackHover(new Point(-1, -1));
         bool dismissed = !itemPreview.Visible && dismissals == 1;
+        var firstPoint = new Point(first.Left + 4, first.Top + 4);
+        TrackHover(firstPoint);
+        bool previewWasPending = hoverDelay.Enabled && !itemPreview.Visible;
+        var header = grid.GetCellDisplayRectangle(0, 0, false);
+        var headerPoint = new Point(header.Left + 4, header.Top + 4);
+        TrackHover(headerPoint);
+        TrackHover(headerPoint, showPreview: true);
+        bool leaveBeforeDelay = !hoverDelay.Enabled && hovered is null && !itemPreview.Visible;
+        TrackHover(firstPoint);
+        hoverDelay.Stop();
+        TrackHover(firstPoint, showPreview: true);
+        var second = grid.GetCellDisplayRectangle(0, 2, false);
+        var secondPoint = new Point(second.Left + 4, second.Top + 4);
+        TrackHover(secondPoint);
+        bool switchedWithoutStalePreview = hoverDelay.Enabled && !itemPreview.Visible && hovered?.Listing.Id == fresh.Id;
+        hoverDelay.Stop();
+        TrackHover(secondPoint, showPreview: true);
+        bool displayedSecond = itemPreview.Visible && hovered?.Listing.Id == fresh.Id;
         ApplySnapshot("test", null, [tab], [fresh, listing with { State = "gone" },
             listing with { Id = "expired", FoundAt = listing.FoundAt - 61000 }]);
-        return newListingShown && stayedOpen && dismissed && grid.Rows.Count == 2 && EntryAt(1)?.Listing == fresh
+        return newListingShown && stayedOpen && dismissed && previewWasPending && leaveBeforeDelay
+            && switchedWithoutStalePreview && displayedSecond && grid.Rows.Count == 2 && EntryAt(1)?.Listing == fresh
             && RemoveExpired(fresh.FoundAt + 60001);
     }
 

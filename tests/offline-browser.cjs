@@ -129,6 +129,32 @@ function browser({ edge = false, cooldown = 0, latency = 1 } = {}) {
       querySelector: () => null,
     });
     document.activeElement = document.body;
+    function focusElement(element) {
+      const previous = document.activeElement;
+      if (previous === element) return;
+      document.activeElement = element;
+      document.emit("focusout", { target: previous, relatedTarget: element });
+      document.emit("focusin", { target: element, relatedTarget: previous });
+    }
+
+    function createButton(row, disabled, textContent = "Travel to Hideout") {
+      const attributes = new Map();
+      return Object.assign(new Element(), {
+        setAttribute(name, value) { attributes.set(name, value); },
+        removeAttribute(name) { attributes.delete(name); },
+        hasAttribute: name => attributes.has(name),
+        disabled, isConnected: true, textContent,
+        closest(selector) { return selector === "button.direct-btn" ? this : selector.startsWith(".resultset") ? row : null; },
+        matches() { return this.disabled; },
+        getClientRects() { return document.hasFocus() && this.isConnected ? [{}] : []; },
+        focus() { focusElement(this); },
+        blur() { if (document.activeElement === this) focusElement(document.body); },
+        click() {
+          clicks.push({ tab: id, row: row.dataset.id, at: now, focused: document.hasFocus() });
+          document.emit("click", { target: this, isTrusted: false });
+        },
+      });
+    }
     window.postMessage = data => queueMicrotask(() => window.emit("message", { source: window, origin, data }));
     window.fetch = async url => {
       state.fetches++;
@@ -145,30 +171,50 @@ function browser({ edge = false, cooldown = 0, latency = 1 } = {}) {
         document.emit("visibilitychange");
         window.emit(visible ? "focus" : "blur");
       },
+      focusElement,
+      key(key, code, options = {}) {
+        let prevented = false;
+        const { type = "keydown", ...fields } = options;
+        document.emit(type, {
+          key, code, target: document.activeElement, isTrusted: true, repeat: false,
+          preventDefault() { prevented = true; }, stopImmediatePropagation() {}, ...fields,
+        });
+        return prevented;
+      },
+      navigate(pathname) {
+        location.pathname = pathname;
+        window.emit("popstate");
+      },
+      remove(row) {
+        const index = rows.indexOf(row);
+        if (index < 0) throw new Error("Cannot remove a fixture row that is not on this page");
+        rows.splice(index, 1);
+        row.isConnected = row.button.isConnected = false;
+        row.button.blur();
+        observe();
+      },
+      replaceButton(row, { disabled = false, label = row.button.textContent } = {}) {
+        const previous = row.button;
+        previous.isConnected = false;
+        previous.blur();
+        row.button = createButton(row, disabled, label);
+        observe();
+        return previous;
+      },
       async quote(row, amount, currency = "divine") {
         result = [{ id: row.dataset.id, item: { name: "Test", typeLine: "Ring", w: 1, h: 1 },
           listing: { price: amount == null ? null : { amount, currency }, fee: 1, hideout_token: "mock", stash: { x: 2, y: 3 } } }];
         await window.fetch(origin + "/api/trade/fetch/fixture");
         await flush();
       },
-      async add(amount, currency, { disabled = false, beforeRow = false } = {}) {
+      async add(amount, currency, { disabled = false, beforeRow = false, append = false } = {}) {
         const row = { dataset: { id: (++sequence).toString(16).padStart(64, "0") }, isConnected: true,
           matches: () => true, scrollIntoView() {}, contains: el => el === row.button,
           querySelectorAll: selector => selector === "button.direct-btn" ? [row.button] : [] };
-        row.button = Object.assign(new Element(), {
-          setAttribute() {}, removeAttribute() {},
-          disabled, isConnected: true, textContent: "Travel to Hideout",
-          closest: selector => selector === "button.direct-btn" ? row.button : selector.startsWith(".resultset") ? row : null,
-          matches: () => row.button.disabled, getClientRects: () => document.hasFocus() ? [{}] : [],
-          focus() { document.activeElement = this; document.emit("focusin", { target: this }); },
-          blur() { document.activeElement = document.body; },
-          click() {
-            clicks.push({ tab: id, row: row.dataset.id, at: now, focused: document.hasFocus() });
-            document.emit("click", { target: this, isTrusted: false });
-          },
-        });
+        row.button = createButton(row, disabled);
         if (beforeRow) await page.quote(row, amount, currency);
-        rows.unshift(row);
+        if (append) rows.push(row);
+        else rows.unshift(row);
         observe();
         if (!beforeRow && amount !== undefined) await page.quote(row, amount, currency);
         return row;
@@ -177,7 +223,7 @@ function browser({ edge = false, cooldown = 0, latency = 1 } = {}) {
     };
     pages.set(id, page);
     const isolated = vm.createContext({
-      ...clock, window, document, location, Element, URL,
+      ...clock, window, document, location, Element, URL, queueMicrotask,
       MutationObserver: class { constructor(fn) { observe = fn; } observe() {} },
       navigator: { locks: { request(_name, fn) { return lock = lock.then(fn); } } },
       chrome: { storage, runtime: { onMessage: incoming,
